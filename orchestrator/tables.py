@@ -28,6 +28,9 @@ ORDER = ["c-libmysqlclient", "c-mariadb-connc", "cpp-mysql-connector", "cpp-mari
          "rust-mysql", "rust-sqlx", "dotnet-mysqlconnector", "dotnet-mysql-data", "node-mysql2", "node-mariadb", "node-mysql",
          "php-mysqli", "php-pdo-mysql", "rb-mysql2", "rb-trilogy",
          "py-mysqlclient", "py-mysql-connector-c", "py-mariadb", "py-pymysql", "py-mysql-connector-pure",
+         # Tier 3: async, X Protocol, Perl, ODBC
+         "py-aiomysql", "py-asyncmy", "py-mysqlx", "rust-mysql-async", "java-r2dbc-mysql", "java-r2dbc-mariadb", "node-xdevapi",
+         "perl-dbd-mysql", "perl-dbd-mariadb", "odbc-mysql", "odbc-mariadb",
          # Phase 3 frameworks
          "py-sqlalchemy-core", "py-sqlalchemy-orm", "py-django-orm", "java-jdbctemplate", "java-jooq", "java-hibernate",
          "go-sqlx", "go-gorm", "node-knex", "node-drizzle", "node-typeorm", "node-sequelize", "node-prisma",

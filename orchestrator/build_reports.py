@@ -221,7 +221,9 @@ Superscript numbers mark results with a note; the notes follow each table.
 """ + tables(P2)
 
 exec(open("orchestrator/phase3_report.py").read())
+exec(open("orchestrator/tier3_report.py").read())
 open("reports/phase1.md", "w").write(p1)
 open("reports/phase2.md", "w").write(p2)
 open("reports/phase3.md", "w").write(p3)
-print("wrote reports/phase1.md", len(p1), "phase2.md", len(p2), "phase3.md", len(p3))
+open("reports/tier3.md", "w").write(p4)
+print("wrote reports/phase1.md", len(p1), "phase2.md", len(p2), "phase3.md", len(p3), "tier3.md", len(p4))

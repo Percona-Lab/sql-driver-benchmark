@@ -10,6 +10,7 @@ cat > run <<'EOF'
 cd "$(dirname "$0")"
 MAIN=bench.Runner
 [ "$1" = "--fw" ] && MAIN=bench.fw.Fw
+[ "$1" = "--r2dbc" ] && MAIN=bench.r2.R2
 exec java --enable-native-access=ALL-UNNAMED $JAVA_OPTS -cp "target/classes:target/lib/*" $MAIN "$@"
 EOF
 chmod +x run

@@ -57,19 +57,24 @@ variant), so only client-side cost differs between drivers. Exact versions: [res
 Frameworks (Phase 3), each on the driver named in the [Phase 3 report](reports/phase3.md): SQLAlchemy 2.1 Core/ORM,
 Django 6.1, Spring JdbcTemplate 7.1, jOOQ 3.21, Hibernate 7.4, sqlx 1.4 and GORM 1.31 (Go), Knex 3.3, Drizzle 0.45,
 TypeORM 1.1, Sequelize 6.37, Prisma 7.10, Dapper 2.1, EF Core 9.0 (Pomelo), Doctrine DBAL 4.6 and ORM 3.8, Eloquent 13.43,
-Sequel 5.110, ActiveRecord 8.1, Diesel 2.4, SeaORM 2.0. Later: async drivers, ODBC and Perl.
+Sequel 5.110, ActiveRecord 8.1, Diesel 2.4, SeaORM 2.0.
+
+Tier 3: aiomysql 0.3.2 and asyncmy 0.2.18 (asyncio), mysql_async 0.37.1 (Rust), r2dbc-mysql 1.4.1 and r2dbc-mariadb 1.3.0
+(R2DBC), DBD::mysql 5.014 and DBD::MariaDB 1.24 (Perl DBI 1.656), MySQL Connector/ODBC 26.10 and MariaDB Connector/ODBC
+3.2.10 (unixODBC), mysqlx-connector-python 26.10 and @mysql/xdevapi 8.0.35 (X Protocol, Percona only).
 
 ## Status
 
-- **All 24 drivers and 22 frameworks measured** (C, C++, Go, Rust, Java, .NET, Python, Node.js, PHP, Ruby) on both
+- **All 35 drivers and 22 frameworks measured** (C, C++, Go, Rust, Java, .NET, Python, Node.js, PHP, Ruby, Perl; ODBC) on both
   servers, CPU and memory. Reports: [Phase 1 — C, Go, Java, Python](reports/phase1.md) ·
-  [Phase 2 — C++, Rust, .NET, Node.js, PHP, Ruby](reports/phase2.md) · [Phase 3 — frameworks](reports/phase3.md).
+  [Phase 2 — C++, Rust, .NET, Node.js, PHP, Ruby](reports/phase2.md) · [Phase 3 — frameworks](reports/phase3.md) ·
+  [Tier 3 — async drivers, R2DBC, Perl DBI, ODBC, X Protocol](reports/tier3.md).
 - 2026-11-26: steady-state correction for JIT runtimes (warm-up could stop on a plateau of unoptimized code; 90 cells
   rerun) and for the Node.js drivers' streamed rows; see the correction section in each report.
 - `results/summary.json` (timed runs) and `results/summary-mem.json` (memory pass) aggregate `results/raw/` and `results/raw-mem/`.
-- **Profiles** (where the client CPU goes, 381 perf profiles with flame graphs): [reports/profiles.md](reports/profiles.md).
+- **Profiles** (where the client CPU goes, 501 perf profiles with flame graphs): [reports/profiles.md](reports/profiles.md).
   Breakdowns in `results/profile-summary.json`, flame graphs in `results/profiles/svg/`; the raw folded stacks (1.8 GB) are in
-  `results/profiles-folded-2026-11-26.tar.zst` (`orchestrator/profile_stats.py` recomputes the stack-level figures).
+  `results/profiles-folded-2026-11-29.tar.zst` (`orchestrator/profile_stats.py` recomputes the stack-level figures).
 
 ## Updating the results page
 

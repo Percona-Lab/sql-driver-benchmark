@@ -16,7 +16,7 @@ TOKENS = """
 :root {
   --color-bg: #fbfbfa; --color-fg: #1d2023; --color-fg-muted: #5c636b; --color-panel: #ffffff; --color-border-line: #e3e5e8;
   --color-warn: #b45309;
-  --c1: #3b6fd8; --c2: #0f9d8a; --c3: #d9622b; --c4: #8a56c9; --c5: #c23b73; --c6: #6b7f2a; --c7: #2f8fb3; --c8: #b8860b; --c9: #5a6acf; --c10: #a0442a;
+  --c1: #3b6fd8; --c2: #0f9d8a; --c3: #d9622b; --c4: #8a56c9; --c5: #c23b73; --c6: #6b7f2a; --c7: #2f8fb3; --c8: #b8860b; --c9: #5a6acf; --c10: #a0442a; --c11: #7a5c3a; --c12: #4a8a5a;
   --cds-chart-grid: #eceef1; --cds-chart-axis: #c9cdd3; --cds-text-secondary: #5c636b;
   --cds-surface-popover: #ffffff; --cds-border: #e3e5e8; --cds-shadow-popover: 0 6px 24px rgba(20,30,50,.12);
   --font-anthropic-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -40,7 +40,7 @@ code { font-size: .92em; }
 """
 DARK = ("--color-bg: #15171a; --color-fg: #e8eaed; --color-fg-muted: #a1a8b1; --color-panel: #1d2024; --color-border-line: #2e3238; "
         "--color-warn: #f0a050; --c1: #6e9bf0; --c2: #3cc3ad; --c3: #f08a55; --c4: #b18be6; --c5: #e86d9f; --c6: #a6bd5a; "
-        "--c7: #5fbfe0; --c8: #e0b84a; --c9: #8d98ec; --c10: #e07a5a; "
+        "--c7: #5fbfe0; --c8: #e0b84a; --c9: #8d98ec; --c10: #e07a5a; --c11: #c49a6c; --c12: #7cc48e; "
         "--cds-chart-grid: #262a2f; --cds-chart-axis: #3a3f46; --cds-text-secondary: #a1a8b1; "
         "--cds-surface-popover: #22262b; --cds-border: #353a41; --cds-shadow-popover: 0 6px 24px rgba(0,0,0,.5); color-scheme: dark;")
 
@@ -48,7 +48,7 @@ SHIM = """
 // Minimal runtime standing in for the claude.ai dashboard API: load the data files, draw on demand.
 window.dash = (() => {
   const store = {}, calcs = {}, draws = {};
-  const colors = Array.from({ length: 10 }, (_, i) => `var(--c${i + 1})`);
+  const colors = Array.from({ length: 12 }, (_, i) => `var(--c${i + 1})`);
   function data(id) {
     if (calcs[id]) {
       const ins = calcs[id].inputs.map((i) => store[i]);
@@ -90,7 +90,7 @@ html = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SQL Driver Benchmark</title>
-<meta name="description" content="Client-side CPU and memory cost of 24 MySQL and MariaDB drivers and 22 frameworks in ten languages, measured on bare metal.">
+<meta name="description" content="Client-side CPU and memory cost of 35 MySQL and MariaDB drivers and 22 frameworks in eleven languages, measured on bare metal.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Source+Serif+4:wght@400&display=swap">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
@@ -98,10 +98,10 @@ html = f"""<!doctype html>
 </head>
 <body>
 <main class="site">
-  <div class="eyebrow">Percona Lab · MySQL &amp; MariaDB drivers in ten languages</div>
+  <div class="eyebrow">Percona Lab · MySQL &amp; MariaDB drivers and frameworks</div>
   <h1>SQL Driver Benchmark</h1>
 {body}
-  <p class="rp-foot">Code, raw data and method: <a href="https://github.com/Percona-Lab/sql-driver-benchmark">github.com/Percona-Lab/sql-driver-benchmark</a> · Reports: <a href="https://github.com/Percona-Lab/sql-driver-benchmark/blob/main/reports/phase3.md">frameworks</a>, <a href="https://github.com/Percona-Lab/sql-driver-benchmark/blob/main/reports/profiles.md">where the CPU goes (profiles)</a> · Data: <a href="data/cells.json">cells.json</a>, <a href="data/notes.json">notes.json</a>, <a href="data/tuned.json">tuned.json</a> · Apache License 2.0</p>
+  <p class="rp-foot">Code, raw data and method: <a href="https://github.com/Percona-Lab/sql-driver-benchmark">github.com/Percona-Lab/sql-driver-benchmark</a> · Reports: <a href="https://github.com/Percona-Lab/sql-driver-benchmark/blob/main/reports/phase3.md">frameworks</a>, <a href="https://github.com/Percona-Lab/sql-driver-benchmark/blob/main/reports/tier3.md">async, ODBC, Perl, X Protocol</a>, <a href="https://github.com/Percona-Lab/sql-driver-benchmark/blob/main/reports/profiles.md">where the CPU goes (profiles)</a> · Data: <a href="data/cells.json">cells.json</a>, <a href="data/notes.json">notes.json</a>, <a href="data/tuned.json">tuned.json</a> · Apache License 2.0</p>
 </main>
 <script>{SHIM}</script>
 """ + "".join(f"<script>{s}</script>\n" for s in scripts) + """<script>

@@ -13,5 +13,6 @@ pip -q install --no-binary mysqlclient mysqlclient==2.3.1
 pip -q install --no-binary mariadb mariadb==1.1.15
 pip -q install pymysql==1.2.4 cryptography pynacl mysql-connector-python==26.10.0   # pynacl: PyMySQL's optional ed25519 support
 pip -q install sqlalchemy==2.1.9 django==6.1.3   # Phase 3 frameworks
-pip list 2>/dev/null | grep -iE "mysql|maria|crypto|sqlalchemy|django"
+pip -q install aiomysql==0.3.2 asyncmy==0.2.18 mysqlx-connector-python==26.10.0   # Tier 3: asyncio, X Protocol
+pip list 2>/dev/null | grep -iE "mysql|maria|crypto|sqlalchemy|django|asyncmy"
 python -c "import mysql.connector; print('connector C ext:', mysql.connector.HAVE_CEXT)"

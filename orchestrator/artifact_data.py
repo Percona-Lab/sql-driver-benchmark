@@ -5,7 +5,7 @@ import json, sys
 
 UNIT = {"T0": ("ms", 1e6), "T1": ("µs", 1e3), "T2": ("µs", 1e3), "T3": ("ns", 1), "T4": ("ns", 1), "T5": ("ns", 1), "T6": ("µs", 1e3)}
 LANG = {"c": "C", "go": "Go", "java": "Java", "py": "Python", "node": "Node.js", "php": "PHP", "rb": "Ruby",
-        "dotnet": ".NET", "rust": "Rust", "cpp": "C++"}
+        "dotnet": ".NET", "rust": "Rust", "cpp": "C++", "perl": "Perl", "odbc": "ODBC"}
 NAME = {"c-libmysqlclient": "libmysqlclient 9.7", "c-mariadb-connc": "MariaDB Connector/C 3.4",
         "go-sql-driver": "go-sql-driver/mysql 1.10", "go-mysql": "go-mysql 1.16",
         "java-connector-j": "MySQL Connector/J 26.10", "java-mariadb-j": "MariaDB Connector/J 4.0",
@@ -18,6 +18,11 @@ NAME = {"c-libmysqlclient": "libmysqlclient 9.7", "c-mariadb-connc": "MariaDB Co
         "node-mysql2": "mysql2 3.24 (Node)", "node-mariadb": "mariadb 3.5 (Node)", "node-mysql": "mysql 2.18 (Node, legacy)",
         "php-mysqli": "mysqli (PHP 8.5)", "php-pdo-mysql": "PDO_MySQL (PHP 8.5)",
         "rb-mysql2": "mysql2 0.5 (Ruby)", "rb-trilogy": "trilogy 2.13 (Ruby)",
+        # Tier 3: async, X Protocol, Perl, ODBC
+        "py-aiomysql": "aiomysql 0.3 (asyncio)", "py-asyncmy": "asyncmy 0.2 (asyncio)", "py-mysqlx": "mysqlx 26.10 (X Protocol)",
+        "rust-mysql-async": "mysql_async 0.37 (Rust)", "java-r2dbc-mysql": "r2dbc-mysql 1.4 (R2DBC)", "java-r2dbc-mariadb": "r2dbc-mariadb 1.3 (R2DBC)",
+        "node-xdevapi": "@mysql/xdevapi 8.0 (X Protocol)", "perl-dbd-mysql": "DBD::mysql 5.014", "perl-dbd-mariadb": "DBD::MariaDB 1.24",
+        "odbc-mysql": "MySQL Connector/ODBC 26.10", "odbc-mariadb": "MariaDB Connector/ODBC 3.2",
         # Phase 3 frameworks
         "py-sqlalchemy-core": "SQLAlchemy 2.1 Core", "py-sqlalchemy-orm": "SQLAlchemy 2.1 ORM", "py-django-orm": "Django 6.1 ORM",
         "java-jdbctemplate": "Spring JdbcTemplate 7.1", "java-jooq": "jOOQ 3.21", "java-hibernate": "Hibernate 7.4",

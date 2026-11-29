@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="1062" onload="init(evt)" viewBox="0 0 1200 1062" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="1062" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">odbc-mysql/T6-batch-default-0.folded (Percona, default; sampled CPU cycles)</text><text id="details" fill="rgb(0,0,0)" x="10" y="1045.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="1045.00"> </text><svg id="frames" x="10" width="1180" total_samples="54926124735"><g><title>fix_param_bind{libmyodbc26a.so} (205,077,914 cycles, 0.37%)</title><rect x="0.4936%" y="965" width="0.3734%" height="15" fill="rgb(227,0,7)" fg:x="271137872" fg:w="205077914"/><text x="0.7436%" y="975.50"></text></g><g><title>__libc_malloc2{libc.so.6} (114,655,238 cycles, 0.21%)</title><rect x="1.3437%" y="885" width="0.2087%" height="15" fill="rgb(217,0,24)" fg:x="738042317" fg:w="114655238"/><text x="1.5937%" y="895.50"></text></g><g><title>[unknown]{libmyodbc26a.so} (186,835,233 cycles, 0.34%)</title><rect x="1.2232%" y="901" width="0.3402%" height="15" fill="rgb(221,193,54)" fg:x="671880716" fg:w="186835233"/><text x="1.4732%" y="911.50"></text></g><g><title>MEM_ROOT::AllocBlock(unsigned long, unsigned long){libmyodbc26a.so} (221,767,078 cycles, 0.40%)</title><rect x="1.1915%" y="917" width="0.4038%" height="15" fill="rgb(248,212,6)" fg:x="654424542" fg:w="221767078"/><text x="1.4415%" y="927.50"></text></g><g><title>MEM_ROOT::AllocSlow(unsigned long){libmyodbc26a.so} (286,896,937 cycles, 0.52%)</title><rect x="1.0886%" y="949" width="0.5223%" height="15" fill="rgb(208,68,35)" fg:x="597935711" fg:w="286896937"/><text x="1.3386%" y="959.50"></text></g><g><title>MEM_ROOT::ForceNewBlock(unsigned long){libmyodbc26a.so} (240,475,187 cycles, 0.44%)</title><rect x="1.1731%" y="933" width="0.4378%" height="15" fill="rgb(232,128,0)" fg:x="644357461" fg:w="240475187"/><text x="1.4231%" y="943.50"></text></g><g><title>_int_free_chunk{libc.so.6} (125,928,565 cycles, 0.23%)</title><rect x="1.6862%" y="933" width="0.2293%" height="15" fill="rgb(207,160,47)" fg:x="926162490" fg:w="125928565"/><text x="1.9362%" y="943.50"></text></g><g><title>MEM_ROOT::FreeBlocks(MEM_ROOT::Block*){libmyodbc26a.so} (194,751,692 cycles, 0.35%)</title><rect x="1.6333%" y="949" width="0.3546%" height="15" fill="rgb(228,23,34)" fg:x="897107426" fg:w="194751692"/><text x="1.8833%" y="959.50"></text></g><g><title>mysql_stmt_bind_named_param{libmyodbc26a.so} (624,013,975 cycles, 1.14%)</title><rect x="0.8707%" y="965" width="1.1361%" height="15" fill="rgb(218,30,26)" fg:x="478245428" fg:w="624013975"/><text x="1.1207%" y="975.50"></text></g><g><title>STMT::bind_query_attrs(bool){libmyodbc26a.so} (1,098,063,241 cycles, 2.00%)</title><rect x="0.0460%" y="981" width="1.9992%" height="15" fill="rgb(220,122,19)" fg:x="25293461" fg:w="1098063241"/><text x="0.2960%" y="991.50">S..</text></g><g><title>[unknown]{unknown} (259,455,184 cycles, 0.47%)</title><rect x="2.1204%" y="949" width="0.4724%" height="15" fill="rgb(250,228,42)" fg:x="1164651547" fg:w="259455184"/><text x="2.3704%" y="959.50"></text></g><g><title>[unknown]{unknown} (259,455,184 cycles, 0.47%)</title><rect x="2.1204%" y="933" width="0.4724%" height="15" fill="rgb(240,193,28)" fg:x="1164651547" fg:w="259455184"/><text x="2.3704%" y="943.50"></text></g><g><title>recv{libc.so.6} (259,455,184 cycles, 0.47%)</title><rect x="2.1204%" y="917" width="0.4724%" height="15" fill="rgb(216,20,37)" fg:x="1164651547" fg:w="259455184"/><text x="2.3704%" y="927.50"></text></g><g><title>__syscall_cancel{libc.so.6} (259,455,184 cycles, 0.47%)</title><rect x="2.1204%" y="901" width="0.4724%" height="15" fill="rgb(206,188,39)" fg:x="1164651547" fg:w="259455184"/><text x="2.3704%" y="911.50"></text></g><g><title>__internal_syscall_cancel{inlined} (259,455,184 cycles, 0.47%)</title><rect x="2.1204%" y="885" width="0.4724%" height="15" fill="rgb(217,207,13)" fg:x="1164651547" fg:w="259455184"/><text x="2.3704%" y="895.50"></text></g><g><title>entry_SYSCALL_64{kernel} (232,444,839 cycles, 0.42%)</title><rect x="2.1696%" y="869" width="0.4232%" height="15" fill="rgb(231,73,38)" fg:x="1191661892" fg:w="232444839"/><text x="2.4196%" y="879.50"></text></g><g><title>[unknown]{unknown} (260,492,299 cycles, 0.47%)</title><rect x="2.1204%" y="965" width="0.4743%" height="15" fill="rgb(225,20,46)" fg:x="1164651547" fg:w="260492299"/><text x="2.3704%" y="975.50"></text></g><g><title>desc_find_dae_rec(DESC*){libmyodbc26a.so} (234,081,718 cycles, 0.43%)</title><rect x="2.6538%" y="965" width="0.4262%" height="15" fill="rgb(210,31,41)" fg:x="1457611974" fg:w="234081718"/><text x="2.9038%" y="975.50"></text></g><g><title>desc_get_rec(DESC*, int, bool){libmyodbc26a.so} (167,646,852 cycles, 0.31%)</title><rect x="3.0809%" y="965" width="0.3052%" height="15" fill="rgb(221,200,47)" fg:x="1692213585" fg:w="167646852"/><text x="3.3309%" y="975.50"></text></g><g><title>[unknown]{bash} (268,743,301 cycles, 0.49%)</title><rect x="6.0263%" y="853" width="0.4893%" height="15" fill="rgb(226,26,5)" fg:x="3310024569" fg:w="268743301"/><text x="6.2763%" y="863.50"></text></g><g><title>vio_write(Vio*, unsigned char const*, unsigned long){libmyodbc26a.so} (268,743,301 cycles, 0.49%)</title><rect x="6.0263%" y="837" width="0.4893%" height="15" fill="rgb(249,33,26)" fg:x="3310024569" fg:w="268743301"/><text x="6.2763%" y="847.50"></text></g><g><title>send{libc.so.6} (268,743,301 cycles, 0.49%)</title><rect x="6.0263%" y="821" width="0.4893%" height="15" fill="rgb(235,183,28)" fg:x="3310024569" fg:w="268743301"/><text x="6.2763%" y="831.50"></text></g><g><title>__syscall_cancel{libc.so.6} (268,743,301 cycles, 0.49%)</title><rect x="6.0263%" y="805" width="0.4893%" height="15" fill="rgb(221,5,38)" fg:x="3310024569" fg:w="268743301"/><text x="6.2763%" y="815.50"></text></g><g><title>__internal_syscall_cancel{inlined} (268,743,301 cycles, 0.49%)</title><rect x="6.0263%" y="789" width="0.4893%" height="15" fill="rgb(247,18,42)" fg:x="3310024569" fg:w="268743301"/><text x="6.2763%" y="799.50"></text></g><g><title>entry_SYSCALL_64{kernel} (241,312,561 cycles, 0.44%)</title><rect x="6.0763%" y="773" width="0.4393%" height="15" fill="rgb(241,131,45)" fg:x="3337455309" fg:w="241312561"/><text x="6.3263%" y="783.50"></text></g><g><title>recv{libc.so.6} (199,730,523 cycles, 0.36%)</title><rect x="8.3042%" y="805" width="0.3636%" height="15" fill="rgb(249,31,29)" fg:x="4561164574" fg:w="199730523"/><text x="8.5542%" y="815.50"></text></g><g><title>arch_exit_to_user_mode_prepare.isra.0{kernel} (479,954,858 cycles, 0.87%)</title><rect x="9.4720%" y="709" width="0.8738%" height="15" fill="rgb(225,111,53)" fg:x="5202613674" fg:w="479954858"/><text x="9.7220%" y="719.50"></text></g><g><title>switch_fpu_return{kernel} (479,390,344 cycles, 0.87%)</title><rect x="9.4730%" y="693" width="0.8728%" height="15" fill="rgb(238,160,17)" fg:x="5203178188" fg:w="479390344"/><text x="9.7230%" y="703.50"></text></g><g><title>_raw_spin_lock_bh{kernel} (455,509,001 cycles, 0.83%)</title><rect x="11.3487%" y="613" width="0.8293%" height="15" fill="rgb(214,148,48)" fg:x="6233395139" fg:w="455509001"/><text x="11.5987%" y="623.50"></text></g><g><title>sock_rfree{kernel} (571,180,834 cycles, 1.04%)</title><rect x="12.1987%" y="613" width="1.0399%" height="15" fill="rgb(232,36,49)" fg:x="6700278041" fg:w="571180834"/><text x="12.4487%" y="623.50"></text></g><g><title>_raw_spin_lock_bh{kernel} (266,977,750 cycles, 0.49%)</title><rect x="13.4064%" y="597" width="0.4861%" height="15" fill="rgb(209,103,24)" fg:x="7363632167" fg:w="266977750"/><text x="13.6564%" y="607.50"></text></g><g><title>add_wait_queue{kernel} (218,777,988 cycles, 0.40%)</title><rect x="14.0092%" y="581" width="0.3983%" height="15" fill="rgb(229,88,8)" fg:x="7694721447" fg:w="218777988"/><text x="14.2592%" y="591.50"></text></g><g><title>_raw_spin_lock_irqsave{kernel} (216,060,276 cycles, 0.39%)</title><rect x="14.0142%" y="565" width="0.3934%" height="15" fill="rgb(213,181,19)" fg:x="7697439159" fg:w="216060276"/><text x="14.2642%" y="575.50"></text></g><g><title>__raw_spin_lock_irqsave{kernel} (216,060,276 cycles, 0.39%)</title><rect x="14.0142%" y="549" width="0.3934%" height="15" fill="rgb(254,191,54)" fg:x="7697439159" fg:w="216060276"/><text x="14.2642%" y="559.50"></text></g><g><title>remove_wait_queue{kernel} (158,844,113 cycles, 0.29%)</title><rect x="14.4131%" y="581" width="0.2892%" height="15" fill="rgb(241,83,37)" fg:x="7916570442" fg:w="158844113"/><text x="14.6631%" y="591.50"></text></g><g><title>_raw_spin_lock_irqsave{kernel} (158,844,113 cycles, 0.29%)</title><rect x="14.4131%" y="565" width="0.2892%" height="15" fill="rgb(233,36,39)" fg:x="7916570442" fg:w="158844113"/><text x="14.6631%" y="575.50"></text></g><g><title>__raw_spin_lock_irqsave{kernel} (158,844,113 cycles, 0.29%)</title><rect x="14.4131%" y="549" width="0.2892%" height="15" fill="rgb(226,3,54)" fg:x="7916570442" fg:w="158844113"/><text x="14.6631%" y="559.50"></text></g><g><title>_raw_spin_lock{kernel} (227,825,937 cycles, 0.41%)</title><rect x="16.3476%" y="517" width="0.4148%" height="15" fill="rgb(245,192,40)" fg:x="8979116472" fg:w="227825937"/><text x="16.5976%" y="527.50"></text></g><g><title>ctx_sched_in{kernel} (148,526,974 cycles, 0.27%)</title><rect x="17.7156%" y="469" width="0.2704%" height="15" fill="rgb(238,167,29)" fg:x="9730482436" fg:w="148526974"/><text x="17.9656%" y="479.50"></text></g><g><title>visit_groups_merge.constprop.0.isra.0{kernel} (136,305,968 cycles, 0.25%)</title><rect x="17.7378%" y="453" width="0.2482%" height="15" fill="rgb(232,182,51)" fg:x="9742703442" fg:w="136305968"/><text x="17.9878%" y="463.50"></text></g><g><title>perf_event_sched_in{kernel} (151,119,821 cycles, 0.28%)</title><rect x="17.7139%" y="485" width="0.2751%" height="15" fill="rgb(231,60,39)" fg:x="9729537887" fg:w="151119821"/><text x="17.9639%" y="495.50"></text></g><g><title>__perf_event_task_sched_in{kernel} (411,041,488 cycles, 0.75%)</title><rect x="17.4575%" y="501" width="0.7484%" height="15" fill="rgb(208,69,12)" fg:x="9588717271" fg:w="411041488"/><text x="17.7075%" y="511.50"></text></g><g><title>perf_pmu_nop_void{kernel} (119,101,051 cycles, 0.22%)</title><rect x="17.9890%" y="485" width="0.2168%" height="15" fill="rgb(235,93,37)" fg:x="9880657708" fg:w="119101051"/><text x="18.2390%" y="495.50"></text></g><g><title>finish_task_switch.isra.0{kernel} (806,484,689 cycles, 1.47%)</title><rect x="16.7707%" y="517" width="1.4683%" height="15" fill="rgb(213,116,39)" fg:x="9211496616" fg:w="806484689"/><text x="17.0207%" y="527.50"></text></g><g><title>__pick_next_task{kernel} (337,896,957 cycles, 0.62%)</title><rect x="18.2653%" y="501" width="0.6152%" height="15" fill="rgb(222,207,29)" fg:x="10032415256" fg:w="337896957"/><text x="18.5153%" y="511.50"></text></g><g><title>pick_next_task{kernel} (477,814,321 cycles, 0.87%)</title><rect x="18.2500%" y="517" width="0.8699%" height="15" fill="rgb(206,96,30)" fg:x="10023990530" fg:w="477814321"/><text x="18.5000%" y="527.50"></text></g><g><title>_raw_spin_lock{kernel} (347,232,502 cycles, 0.63%)</title><rect x="19.1849%" y="485" width="0.6322%" height="15" fill="rgb(218,138,4)" fg:x="10537532933" fg:w="347232502"/><text x="19.4349%" y="495.50"></text></g><g><title>perf_ibs_del{kernel} (738,367,234 cycles, 1.34%)</title><rect x="20.4053%" y="405" width="1.3443%" height="15" fill="rgb(250,191,14)" fg:x="11207864876" fg:w="738367234"/><text x="20.6553%" y="415.50"></text></g><g><title>perf_ibs_stop{kernel} (721,299,844 cycles, 1.31%)</title><rect x="20.4364%" y="389" width="1.3132%" height="15" fill="rgb(239,60,40)" fg:x="11224932266" fg:w="721299844"/><text x="20.6864%" y="399.50"></text></g><g><title>event_sched_out{kernel} (863,904,172 cycles, 1.57%)</title><rect x="20.3356%" y="421" width="1.5728%" height="15" fill="rgb(206,27,48)" fg:x="11169555511" fg:w="863904172"/><text x="20.5856%" y="431.50"></text></g><g><title>perf_ibs_del{kernel} (359,762,627 cycles, 0.65%)</title><rect x="21.9127%" y="421" width="0.6550%" height="15" fill="rgb(225,35,8)" fg:x="12035815796" fg:w="359762627"/><text x="22.1627%" y="431.50"></text></g><g><title>__pmu_ctx_sched_out{kernel} (1,525,520,645 cycles, 2.78%)</title><rect x="19.9832%" y="453" width="2.7774%" height="15" fill="rgb(250,213,24)" fg:x="10976002267" fg:w="1525520645"/><text x="20.2332%" y="463.50">__..</text></g><g><title>group_sched_out{kernel} (1,431,889,614 cycles, 2.61%)</title><rect x="20.1537%" y="437" width="2.6069%" height="15" fill="rgb(247,123,22)" fg:x="11069633298" fg:w="1431889614"/><text x="20.4037%" y="447.50">gr..</text></g><g><title>local_clock_noinstr{kernel} (198,892,811 cycles, 0.36%)</title><rect x="22.8998%" y="421" width="0.3621%" height="15" fill="rgb(231,138,38)" fg:x="12577948599" fg:w="198892811"/><text x="23.1498%" y="431.50"></text></g><g><title>sched_clock_noinstr{kernel} (193,825,432 cycles, 0.35%)</title><rect x="22.9090%" y="405" width="0.3529%" height="15" fill="rgb(231,145,46)" fg:x="12583015978" fg:w="193825432"/><text x="23.1590%" y="415.50"></text></g><g><title>native_sched_clock{kernel} (193,825,432 cycles, 0.35%)</title><rect x="22.9090%" y="389" width="0.3529%" height="15" fill="rgb(251,118,11)" fg:x="12583015978" fg:w="193825432"/><text x="23.1590%" y="399.50"></text></g><g><title>ctx_sched_out{kernel} (1,840,006,729 cycles, 3.35%)</title><rect x="19.9128%" y="469" width="3.3500%" height="15" fill="rgb(217,147,25)" fg:x="10937307761" fg:w="1840006729"/><text x="20.1628%" y="479.50">ctx..</text></g><g><title>update_context_time{kernel} (246,491,439 cycles, 0.45%)</title><rect x="22.8140%" y="453" width="0.4488%" height="15" fill="rgb(247,81,37)" fg:x="12530823051" fg:w="246491439"/><text x="23.0640%" y="463.50"></text></g><g><title>local_clock{kernel} (199,865,650 cycles, 0.36%)</title><rect x="22.8988%" y="437" width="0.3639%" height="15" fill="rgb(209,12,38)" fg:x="12577448840" fg:w="199865650"/><text x="23.1488%" y="447.50"></text></g><g><title>__perf_event_task_sched_out{kernel} (2,346,391,930 cycles, 4.27%)</title><rect x="19.1432%" y="501" width="4.2719%" height="15" fill="rgb(227,1,9)" fg:x="10514641069" fg:w="2346391930"/><text x="19.3932%" y="511.50">__per..</text></g><g><title>perf_event_context_sched_out{kernel} (1,976,267,564 cycles, 3.60%)</title><rect x="19.8171%" y="485" width="3.5980%" height="15" fill="rgb(248,47,43)" fg:x="10884765435" fg:w="1976267564"/><text x="20.0671%" y="495.50">perf..</text></g><g><title>prepare_task_switch{kernel} (2,360,463,428 cycles, 4.30%)</title><rect x="19.1199%" y="517" width="4.2975%" height="15" fill="rgb(221,10,30)" fg:x="10501804851" fg:w="2360463428"/><text x="19.3699%" y="527.50">prepa..</text></g><g><title>psi_group_change{kernel} (180,344,199 cycles, 0.33%)</title><rect x="23.4925%" y="501" width="0.3283%" height="15" fill="rgb(210,229,1)" fg:x="12903493996" fg:w="180344199"/><text x="23.7425%" y="511.50"></text></g><g><title>psi_task_switch{kernel} (226,285,783 cycles, 0.41%)</title><rect x="23.4389%" y="517" width="0.4120%" height="15" fill="rgb(222,148,37)" fg:x="12874097314" fg:w="226285783"/><text x="23.6889%" y="527.50"></text></g><g><title>update_curr{kernel} (406,039,783 cycles, 0.74%)</title><rect x="25.1446%" y="437" width="0.7392%" height="15" fill="rgb(234,67,33)" fg:x="13810975855" fg:w="406039783"/><text x="25.3946%" y="447.50"></text></g><g><title>update_se{kernel} (164,256,846 cycles, 0.30%)</title><rect x="25.5848%" y="421" width="0.2991%" height="15" fill="rgb(247,98,35)" fg:x="14052758792" fg:w="164256846"/><text x="25.8348%" y="431.50"></text></g><g><title>update_load_avg{kernel} (256,138,729 cycles, 0.47%)</title><rect x="25.9828%" y="437" width="0.4663%" height="15" fill="rgb(247,138,52)" fg:x="14271320737" fg:w="256138729"/><text x="26.2328%" y="447.50"></text></g><g><title>dequeue_entity{kernel} (1,163,532,428 cycles, 2.12%)</title><rect x="24.5309%" y="453" width="2.1184%" height="15" fill="rgb(213,79,30)" fg:x="13473890020" fg:w="1163532428"/><text x="24.7809%" y="463.50">d..</text></g><g><title>dequeue_entities{kernel} (1,498,747,186 cycles, 2.73%)</title><rect x="24.1218%" y="469" width="2.7287%" height="15" fill="rgb(246,177,23)" fg:x="13249181733" fg:w="1498747186"/><text x="24.3718%" y="479.50">de..</text></g><g><title>dequeue_task_fair{kernel} (1,599,678,538 cycles, 2.91%)</title><rect x="23.9490%" y="485" width="2.9124%" height="15" fill="rgb(230,62,27)" fg:x="13154239268" fg:w="1599678538"/><text x="24.1990%" y="495.50">de..</text></g><g><title>try_to_block_task.constprop.0.isra.0{kernel} (1,666,403,971 cycles, 3.03%)</title><rect x="23.8642%" y="517" width="3.0339%" height="15" fill="rgb(216,154,8)" fg:x="13107674561" fg:w="1666403971"/><text x="24.1142%" y="527.50">try..</text></g><g><title>dequeue_task{kernel} (1,633,724,014 cycles, 2.97%)</title><rect x="23.9237%" y="501" width="2.9744%" height="15" fill="rgb(244,35,45)" fg:x="13140354518" fg:w="1633724014"/><text x="24.1737%" y="511.50">deq..</text></g><g><title>__schedule{kernel} (6,195,373,999 cycles, 11.28%)</title><rect x="15.6371%" y="533" width="11.2795%" height="15" fill="rgb(251,115,12)" fg:x="8588879707" fg:w="6195373999"/><text x="15.8871%" y="543.50">__schedule{kernel}</text></g><g><title>sk_wait_data{kernel} (7,162,173,635 cycles, 13.04%)</title><rect x="13.8951%" y="597" width="13.0396%" height="15" fill="rgb(240,54,50)" fg:x="7632059813" fg:w="7162173635"/><text x="14.1451%" y="607.50">sk_wait_data{kernel}</text></g><g><title>wait_woken{kernel} (6,718,818,893 cycles, 12.23%)</title><rect x="14.7023%" y="581" width="12.2325%" height="15" fill="rgb(233,84,52)" fg:x="8075414555" fg:w="6718818893"/><text x="14.9523%" y="591.50">wait_woken{kernel}</text></g><g><title>schedule_timeout{kernel} (6,208,665,412 cycles, 11.30%)</title><rect x="15.6311%" y="565" width="11.3037%" height="15" fill="rgb(207,117,47)" fg:x="8585568036" fg:w="6208665412"/><text x="15.8811%" y="575.50">schedule_timeout{..</text></g><g><title>schedule{kernel} (6,205,353,741 cycles, 11.30%)</title><rect x="15.6371%" y="549" width="11.2976%" height="15" fill="rgb(249,43,39)" fg:x="8588879707" fg:w="6205353741"/><text x="15.8871%" y="559.50">schedule{kernel}</text></g><g><title>skb_attempt_defer_free{kernel} (405,650,534 cycles, 0.74%)</title><rect x="26.9348%" y="597" width="0.7385%" height="15" fill="rgb(209,38,44)" fg:x="14794233448" fg:w="405650534"/><text x="27.1848%" y="607.50"></text></g><g><title>__check_object_size{kernel} (201,721,253 cycles, 0.37%)</title><rect x="28.3496%" y="549" width="0.3673%" height="15" fill="rgb(236,212,23)" fg:x="15571346276" fg:w="201721253"/><text x="28.5996%" y="559.50"></text></g><g><title>check_heap_object{kernel} (181,393,538 cycles, 0.33%)</title><rect x="28.3866%" y="533" width="0.3303%" height="15" fill="rgb(242,79,21)" fg:x="15591673991" fg:w="181393538"/><text x="28.6366%" y="543.50"></text></g><g><title>skb_copy_datagram_iter{kernel} (674,101,977 cycles, 1.23%)</title><rect x="27.6733%" y="597" width="1.2273%" height="15" fill="rgb(211,96,35)" fg:x="15199883982" fg:w="674101977"/><text x="27.9233%" y="607.50"></text></g><g><title>__skb_datagram_iter{kernel} (671,185,864 cycles, 1.22%)</title><rect x="27.6786%" y="581" width="1.2220%" height="15" fill="rgb(253,215,40)" fg:x="15202800095" fg:w="671185864"/><text x="27.9286%" y="591.50"></text></g><g><title>simple_copy_to_iter{kernel} (311,915,075 cycles, 0.57%)</title><rect x="28.3327%" y="565" width="0.5679%" height="15" fill="rgb(211,81,21)" fg:x="15562070884" fg:w="311915075"/><text x="28.5827%" y="575.50"></text></g><g><title>tcp_recvmsg_locked{kernel} (8,732,725,938 cycles, 15.90%)</title><rect x="13.2484%" y="613" width="15.8990%" height="15" fill="rgb(208,190,38)" fg:x="7276817175" fg:w="8732725938"/><text x="13.4984%" y="623.50">tcp_recvmsg_locked{kerne..</text></g><g><title>inet_recvmsg{kernel} (9,868,409,056 cycles, 17.97%)</title><rect x="11.1839%" y="645" width="17.9667%" height="15" fill="rgb(235,213,38)" fg:x="6142860308" fg:w="9868409056"/><text x="11.4339%" y="655.50">inet_recvmsg{kernel}</text></g><g><title>tcp_recvmsg{kernel} (9,847,680,628 cycles, 17.93%)</title><rect x="11.2216%" y="629" width="17.9290%" height="15" fill="rgb(237,122,38)" fg:x="6163588736" fg:w="9847680628"/><text x="11.4716%" y="639.50">tcp_recvmsg{kernel}</text></g><g><title>__sys_recvfrom{kernel} (10,346,081,746 cycles, 18.84%)</title><rect x="10.4058%" y="677" width="18.8364%" height="15" fill="rgb(244,218,35)" fg:x="5715482045" fg:w="10346081746"/><text x="10.6558%" y="687.50">__sys_recvfrom{kernel}</text></g><g><title>sock_recvmsg{kernel} (9,972,030,123 cycles, 18.16%)</title><rect x="11.0868%" y="661" width="18.1553%" height="15" fill="rgb(240,68,47)" fg:x="6089533668" fg:w="9972030123"/><text x="11.3368%" y="671.50">sock_recvmsg{kernel}</text></g><g><title>fdget{kernel} (243,374,730 cycles, 0.44%)</title><rect x="29.2421%" y="677" width="0.4431%" height="15" fill="rgb(210,16,53)" fg:x="16061563791" fg:w="243374730"/><text x="29.4921%" y="687.50"></text></g><g><title>do_syscall_64{kernel} (11,389,787,472 cycles, 20.74%)</title><rect x="8.9544%" y="725" width="20.7366%" height="15" fill="rgb(235,124,12)" fg:x="4918299149" fg:w="11389787472"/><text x="9.2044%" y="735.50">do_syscall_64{kernel}</text></g><g><title>x64_sys_call{kernel} (10,602,133,970 cycles, 19.30%)</title><rect x="10.3884%" y="709" width="19.3025%" height="15" fill="rgb(224,169,11)" fg:x="5705952651" fg:w="10602133970"/><text x="10.6384%" y="719.50">x64_sys_call{kernel}</text></g><g><title>__x64_sys_recvfrom{kernel} (10,593,041,584 cycles, 19.29%)</title><rect x="10.4050%" y="693" width="19.2860%" height="15" fill="rgb(250,166,2)" fg:x="5715045037" fg:w="10593041584"/><text x="10.6550%" y="703.50">__x64_sys_recvfrom{kernel}</text></g><g><title>[unknown]{libmyodbc26a.so} (12,277,720,122 cycles, 22.35%)</title><rect x="7.7236%" y="837" width="22.3532%" height="15" fill="rgb(242,216,29)" fg:x="4242265338" fg:w="12277720122"/><text x="7.9736%" y="847.50">[unknown]{libmyodbc26a.so}</text></g><g><title>vio_read_buff(Vio*, unsigned char*, unsigned long){libmyodbc26a.so} (12,155,932,207 cycles, 22.13%)</title><rect x="7.9453%" y="821" width="22.1314%" height="15" fill="rgb(230,116,27)" fg:x="4364053253" fg:w="12155932207"/><text x="8.1953%" y="831.50">vio_read_buff(Vio*, unsigned char*,..</text></g><g><title>vio_read(Vio*, unsigned char*, unsigned long){libmyodbc26a.so} (11,759,090,363 cycles, 21.41%)</title><rect x="8.6678%" y="805" width="21.4089%" height="15" fill="rgb(228,99,48)" fg:x="4760895097" fg:w="11759090363"/><text x="8.9178%" y="815.50">vio_read(Vio*, unsigned char*, uns..</text></g><g><title>recv{libc.so.6} (11,674,284,105 cycles, 21.25%)</title><rect x="8.8222%" y="789" width="21.2545%" height="15" fill="rgb(253,11,6)" fg:x="4845701355" fg:w="11674284105"/><text x="9.0722%" y="799.50">recv{libc.so.6}</text></g><g><title>__syscall_cancel{libc.so.6} (11,664,325,021 cycles, 21.24%)</title><rect x="8.8403%" y="773" width="21.2364%" height="15" fill="rgb(247,143,39)" fg:x="4855660439" fg:w="11664325021"/><text x="9.0903%" y="783.50">__syscall_cancel{libc.so.6}</text></g><g><title>__internal_syscall_cancel{inlined} (11,630,834,152 cycles, 21.18%)</title><rect x="8.9013%" y="757" width="21.1754%" height="15" fill="rgb(236,97,10)" fg:x="4889151308" fg:w="11630834152"/><text x="9.1513%" y="767.50">__internal_syscall_cancel{inlined}</text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (11,614,733,177 cycles, 21.15%)</title><rect x="8.9306%" y="741" width="21.1461%" height="15" fill="rgb(233,208,19)" fg:x="4905252283" fg:w="11614733177"/><text x="9.1806%" y="751.50">entry_SYSCALL_64_after_hwframe{ke..</text></g><g><title>x64_sys_call{kernel} (211,898,839 cycles, 0.39%)</title><rect x="29.6909%" y="725" width="0.3858%" height="15" fill="rgb(216,164,2)" fg:x="16308086621" fg:w="211898839"/><text x="29.9409%" y="735.50"></text></g><g><title>my_net_read(NET*){libmyodbc26a.so} (13,483,452,718 cycles, 24.55%)</title><rect x="5.6834%" y="869" width="24.5483%" height="15" fill="rgb(220,129,5)" fg:x="3121652150" fg:w="13483452718"/><text x="5.9334%" y="879.50">my_net_read(NET*){libmyodbc26a.so}</text></g><g><title>[unknown]{libmyodbc26a.so} (13,026,336,998 cycles, 23.72%)</title><rect x="6.5156%" y="853" width="23.7161%" height="15" fill="rgb(242,17,10)" fg:x="3578767870" fg:w="13026336998"/><text x="6.7656%" y="863.50">[unknown]{libmyodbc26a.so}</text></g><g><title>cli_safe_read_with_ok{libmyodbc26a.so} (13,736,555,656 cycles, 25.01%)</title><rect x="5.2536%" y="885" width="25.0091%" height="15" fill="rgb(242,107,0)" fg:x="2885605665" fg:w="13736555656"/><text x="5.5036%" y="895.50">cli_safe_read_with_ok{libmyodbc26a.so}</text></g><g><title>[unknown]{libmyodbc26a.so} (140,052,418 cycles, 0.25%)</title><rect x="31.0229%" y="869" width="0.2550%" height="15" fill="rgb(251,28,31)" fg:x="17039663020" fg:w="140052418"/><text x="31.2729%" y="879.50"></text></g><g><title>list_length(LIST*){libmyodbc26a.so} (111,070,112 cycles, 0.20%)</title><rect x="31.2821%" y="869" width="0.2022%" height="15" fill="rgb(233,223,10)" fg:x="17182039683" fg:w="111070112"/><text x="31.5321%" y="879.50"></text></g><g><title>[unknown]{libmyodbc26a.so} (14,580,697,598 cycles, 26.55%)</title><rect x="4.9396%" y="901" width="26.5460%" height="15" fill="rgb(215,21,27)" fg:x="2713108750" fg:w="14580697598"/><text x="5.1896%" y="911.50">[unknown]{libmyodbc26a.so}</text></g><g><title>read_ok_ex{libmyodbc26a.so} (604,450,215 cycles, 1.10%)</title><rect x="30.3851%" y="885" width="1.1005%" height="15" fill="rgb(232,23,21)" fg:x="16689356133" fg:w="604450215"/><text x="30.6351%" y="895.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (122,844,964 cycles, 0.22%)</title><rect x="32.8614%" y="869" width="0.2237%" height="15" fill="rgb(244,5,23)" fg:x="18049500651" fg:w="122844964"/><text x="33.1114%" y="879.50"></text></g><g><title>_raw_spin_lock_bh{kernel} (615,155,692 cycles, 1.12%)</title><rect x="35.5295%" y="661" width="1.1200%" height="15" fill="rgb(226,81,46)" fg:x="19514957472" fg:w="615155692"/><text x="35.7795%" y="671.50"></text></g><g><title>sk_page_frag_refill{kernel} (306,415,041 cycles, 0.56%)</title><rect x="37.8969%" y="645" width="0.5579%" height="15" fill="rgb(247,70,30)" fg:x="20815284987" fg:w="306415041"/><text x="38.1469%" y="655.50"></text></g><g><title>skb_page_frag_refill{kernel} (300,203,012 cycles, 0.55%)</title><rect x="37.9082%" y="629" width="0.5466%" height="15" fill="rgb(212,68,19)" fg:x="20821497016" fg:w="300203012"/><text x="38.1582%" y="639.50"></text></g><g><title>skb_do_copy_data_nocache{kernel} (153,907,677 cycles, 0.28%)</title><rect x="38.4547%" y="645" width="0.2802%" height="15" fill="rgb(240,187,13)" fg:x="21121700028" fg:w="153907677"/><text x="38.7047%" y="655.50"></text></g><g><title>ip_send_check{kernel} (392,278,654 cycles, 0.71%)</title><rect x="39.6112%" y="517" width="0.7142%" height="15" fill="rgb(223,113,26)" fg:x="21756900452" fg:w="392278654"/><text x="39.8612%" y="527.50"></text></g><g><title>_raw_spin_lock_bh{kernel} (208,686,190 cycles, 0.38%)</title><rect x="40.8441%" y="469" width="0.3799%" height="15" fill="rgb(206,192,2)" fg:x="22434098352" fg:w="208686190"/><text x="41.0941%" y="479.50"></text></g><g><title>nf_conntrack_tcp_packet{kernel} (393,368,763 cycles, 0.72%)</title><rect x="41.3201%" y="469" width="0.7162%" height="15" fill="rgb(241,108,4)" fg:x="22695528414" fg:w="393368763"/><text x="41.5701%" y="479.50"></text></g><g><title>__nf_conntrack_find_get{kernel} (459,271,507 cycles, 0.84%)</title><rect x="42.0834%" y="453" width="0.8362%" height="15" fill="rgb(247,173,49)" fg:x="23114770810" fg:w="459271507"/><text x="42.3334%" y="463.50"></text></g><g><title>__siphash_unaligned{kernel} (224,199,764 cycles, 0.41%)</title><rect x="43.1006%" y="437" width="0.4082%" height="15" fill="rgb(224,114,35)" fg:x="23673476358" fg:w="224199764"/><text x="43.3506%" y="447.50"></text></g><g><title>hash_conntrack_raw{kernel} (277,437,617 cycles, 0.51%)</title><rect x="43.0049%" y="453" width="0.5051%" height="15" fill="rgb(245,159,27)" fg:x="23620932192" fg:w="277437617"/><text x="43.2549%" y="463.50"></text></g><g><title>resolve_normal_ct{kernel} (882,970,017 cycles, 1.61%)</title><rect x="42.0449%" y="469" width="1.6076%" height="15" fill="rgb(245,172,44)" fg:x="23093627951" fg:w="882970017"/><text x="42.2949%" y="479.50"></text></g><g><title>nf_conntrack_in{kernel} (1,644,584,542 cycles, 2.99%)</title><rect x="40.6620%" y="485" width="2.9942%" height="15" fill="rgb(236,23,11)" fg:x="22334046289" fg:w="1644584542"/><text x="40.9120%" y="495.50">nf_..</text></g><g><title>ipv4_conntrack_local{kernel} (1,674,832,443 cycles, 3.05%)</title><rect x="40.6347%" y="501" width="3.0492%" height="15" fill="rgb(205,117,38)" fg:x="22319063930" fg:w="1674832443"/><text x="40.8847%" y="511.50">ipv..</text></g><g><title>__pi_memcpy{kernel} (262,963,041 cycles, 0.48%)</title><rect x="45.3293%" y="453" width="0.4788%" height="15" fill="rgb(237,72,25)" fg:x="24897611631" fg:w="262963041"/><text x="45.5793%" y="463.50"></text></g><g><title>nft_counter_eval{kernel} (162,989,396 cycles, 0.30%)</title><rect x="45.8080%" y="453" width="0.2967%" height="15" fill="rgb(244,70,9)" fg:x="25160574672" fg:w="162989396"/><text x="46.0580%" y="463.50"></text></g><g><title>__SCT__tp_func_amdgpu_dm_ism_event{kernel} (654,940,281 cycles, 1.19%)</title><rect x="45.1318%" y="469" width="1.1924%" height="15" fill="rgb(217,125,39)" fg:x="24789144191" fg:w="654940281"/><text x="45.3818%" y="479.50"></text></g><g><title>nft_counter_eval{kernel} (254,904,411 cycles, 0.46%)</title><rect x="46.3242%" y="469" width="0.4641%" height="15" fill="rgb(235,36,10)" fg:x="25444084472" fg:w="254904411"/><text x="46.5742%" y="479.50"></text></g><g><title>nft_immediate_eval{kernel} (120,739,678 cycles, 0.22%)</title><rect x="46.7883%" y="469" width="0.2198%" height="15" fill="rgb(251,123,47)" fg:x="25698988883" fg:w="120739678"/><text x="47.0383%" y="479.50"></text></g><g><title>nft_do_chain_ipv4{kernel} (1,944,228,906 cycles, 3.54%)</title><rect x="43.6938%" y="501" width="3.5397%" height="15" fill="rgb(221,13,13)" fg:x="23999289147" fg:w="1944228906"/><text x="43.9438%" y="511.50">nft..</text></g><g><title>nft_do_chain{kernel} (1,892,601,707 cycles, 3.45%)</title><rect x="43.7878%" y="485" width="3.4457%" height="15" fill="rgb(238,131,9)" fg:x="24050916346" fg:w="1892601707"/><text x="44.0378%" y="495.50">nft..</text></g><g><title>nft_meta_get_eval{kernel} (123,789,492 cycles, 0.23%)</title><rect x="47.0081%" y="469" width="0.2254%" height="15" fill="rgb(211,50,8)" fg:x="25819728561" fg:w="123789492"/><text x="47.2581%" y="479.50"></text></g><g><title>nf_hook_slow{kernel} (3,715,627,774 cycles, 6.76%)</title><rect x="40.4706%" y="517" width="6.7648%" height="15" fill="rgb(245,182,24)" fg:x="22228905068" fg:w="3715627774"/><text x="40.7206%" y="527.50">nf_hook_s..</text></g><g><title>__ip_local_out{kernel} (4,326,251,350 cycles, 7.88%)</title><rect x="39.4384%" y="533" width="7.8765%" height="15" fill="rgb(242,14,37)" fg:x="21661976208" fg:w="4326251350"/><text x="39.6884%" y="543.50">__ip_local_..</text></g><g><title>_raw_spin_lock{kernel} (327,957,628 cycles, 0.60%)</title><rect x="49.0999%" y="229" width="0.5971%" height="15" fill="rgb(246,228,12)" fg:x="26968686935" fg:w="327957628"/><text x="49.3499%" y="239.50"></text></g><g><title>__inet_lookup_established{kernel} (553,235,550 cycles, 1.01%)</title><rect x="50.2051%" y="213" width="1.0072%" height="15" fill="rgb(213,55,15)" fg:x="27575714326" fg:w="553235550"/><text x="50.4551%" y="223.50"></text></g><g><title>sock_put{kernel} (291,575,939 cycles, 0.53%)</title><rect x="51.2531%" y="213" width="0.5309%" height="15" fill="rgb(209,9,3)" fg:x="28151323287" fg:w="291575939"/><text x="51.5031%" y="223.50"></text></g><g><title>dst_release{kernel} (497,804,127 cycles, 0.91%)</title><rect x="53.1252%" y="181" width="0.9063%" height="15" fill="rgb(230,59,30)" fg:x="29179633189" fg:w="497804127"/><text x="53.3752%" y="191.50"></text></g><g><title>bbr_update_model{kernel} (617,282,697 cycles, 1.12%)</title><rect x="54.4889%" y="149" width="1.1238%" height="15" fill="rgb(209,121,21)" fg:x="29928616435" fg:w="617282697"/><text x="54.7389%" y="159.50"></text></g><g><title>bbr_main{kernel} (729,007,352 cycles, 1.33%)</title><rect x="54.3013%" y="165" width="1.3273%" height="15" fill="rgb(220,109,13)" fg:x="29825591719" fg:w="729007352"/><text x="54.5513%" y="175.50"></text></g><g><title>kfree_skbmem{kernel} (118,078,696 cycles, 0.21%)</title><rect x="56.0995%" y="133" width="0.2150%" height="15" fill="rgb(232,18,1)" fg:x="30813300622" fg:w="118078696"/><text x="56.3495%" y="143.50"></text></g><g><title>skb_release_data{kernel} (604,081,741 cycles, 1.10%)</title><rect x="56.3145%" y="133" width="1.0998%" height="15" fill="rgb(215,41,42)" fg:x="30931379318" fg:w="604081741"/><text x="56.5645%" y="143.50"></text></g><g><title>__kfree_skb{kernel} (726,102,756 cycles, 1.32%)</title><rect x="56.0964%" y="149" width="1.3220%" height="15" fill="rgb(224,123,36)" fg:x="30811589706" fg:w="726102756"/><text x="56.3464%" y="159.50"></text></g><g><title>tcp_clean_rtx_queue{kernel} (974,201,642 cycles, 1.77%)</title><rect x="55.6856%" y="165" width="1.7737%" height="15" fill="rgb(240,125,3)" fg:x="30585933216" fg:w="974201642"/><text x="55.9356%" y="175.50">t..</text></g><g><title>tcp_ack{kernel} (1,999,310,683 cycles, 3.64%)</title><rect x="54.0381%" y="181" width="3.6400%" height="15" fill="rgb(205,98,50)" fg:x="29681022046" fg:w="1999310683"/><text x="54.2881%" y="191.50">tcp_..</text></g><g><title>_raw_spin_lock_irqsave{kernel} (880,208,051 cycles, 1.60%)</title><rect x="58.4688%" y="69" width="1.6025%" height="15" fill="rgb(205,185,37)" fg:x="32114622884" fg:w="880208051"/><text x="58.7188%" y="79.50"></text></g><g><title>__raw_spin_lock_irqsave{kernel} (880,208,051 cycles, 1.60%)</title><rect x="58.4688%" y="53" width="1.6025%" height="15" fill="rgb(238,207,15)" fg:x="32114622884" fg:w="880208051"/><text x="58.7188%" y="63.50"></text></g><g><title>select_task_rq{kernel} (774,140,492 cycles, 1.41%)</title><rect x="60.0732%" y="69" width="1.4094%" height="15" fill="rgb(213,199,42)" fg:x="32995863061" fg:w="774140492"/><text x="60.3232%" y="79.50"></text></g><g><title>select_task_rq_fair{kernel} (771,673,838 cycles, 1.40%)</title><rect x="60.0777%" y="53" width="1.4049%" height="15" fill="rgb(235,201,11)" fg:x="32998329715" fg:w="771673838"/><text x="60.3277%" y="63.50"></text></g><g><title>select_idle_sibling{kernel} (738,779,101 cycles, 1.35%)</title><rect x="60.1375%" y="37" width="1.3450%" height="15" fill="rgb(207,46,11)" fg:x="33031224452" fg:w="738779101"/><text x="60.3875%" y="47.50"></text></g><g><title>__smp_call_single_queue{kernel} (376,415,914 cycles, 0.69%)</title><rect x="61.5007%" y="53" width="0.6853%" height="15" fill="rgb(241,35,35)" fg:x="33779951599" fg:w="376415914"/><text x="61.7507%" y="63.50"></text></g><g><title>__wake_up_common{kernel} (2,117,193,880 cycles, 3.85%)</title><rect x="58.4309%" y="133" width="3.8546%" height="15" fill="rgb(243,32,47)" fg:x="32093845219" fg:w="2117193880"/><text x="58.6809%" y="143.50">__wa..</text></g><g><title>pollwake{kernel} (2,117,193,880 cycles, 3.85%)</title><rect x="58.4309%" y="117" width="3.8546%" height="15" fill="rgb(247,202,23)" fg:x="32093845219" fg:w="2117193880"/><text x="58.6809%" y="127.50">poll..</text></g><g><title>default_wake_function{kernel} (2,098,147,214 cycles, 3.82%)</title><rect x="58.4656%" y="101" width="3.8199%" height="15" fill="rgb(219,102,11)" fg:x="32112891885" fg:w="2098147214"/><text x="58.7156%" y="111.50">defa..</text></g><g><title>try_to_wake_up{kernel} (2,098,147,214 cycles, 3.82%)</title><rect x="58.4656%" y="85" width="3.8199%" height="15" fill="rgb(243,110,44)" fg:x="32112891885" fg:w="2098147214"/><text x="58.7156%" y="95.50">try_..</text></g><g><title>ttwu_queue_wakelist{kernel} (440,428,632 cycles, 0.80%)</title><rect x="61.4837%" y="69" width="0.8019%" height="15" fill="rgb(222,74,54)" fg:x="33770610467" fg:w="440428632"/><text x="61.7337%" y="79.50"></text></g><g><title>__wake_up_sync_key{kernel} (2,149,913,755 cycles, 3.91%)</title><rect x="58.4309%" y="149" width="3.9142%" height="15" fill="rgb(216,99,12)" fg:x="32093845219" fg:w="2149913755"/><text x="58.6809%" y="159.50">__wa..</text></g><g><title>tcp_data_ready{kernel} (2,562,655,074 cycles, 4.67%)</title><rect x="57.6805%" y="181" width="4.6656%" height="15" fill="rgb(226,22,26)" fg:x="31681674155" fg:w="2562655074"/><text x="57.9305%" y="191.50">tcp_d..</text></g><g><title>sock_def_readable{kernel} (2,542,713,733 cycles, 4.63%)</title><rect x="57.7168%" y="165" width="4.6293%" height="15" fill="rgb(217,163,10)" fg:x="31701615496" fg:w="2542713733"/><text x="57.9668%" y="175.50">sock_..</text></g><g><title>tcp_mstamp_refresh{kernel} (218,862,277 cycles, 0.40%)</title><rect x="62.3502%" y="181" width="0.3985%" height="15" fill="rgb(213,25,53)" fg:x="34246555009" fg:w="218862277"/><text x="62.6002%" y="191.50"></text></g><g><title>tcp_v4_do_rcv{kernel} (6,168,048,710 cycles, 11.23%)</title><rect x="51.7918%" y="213" width="11.2297%" height="15" fill="rgb(252,105,26)" fg:x="28447206897" fg:w="6168048710"/><text x="52.0418%" y="223.50">tcp_v4_do_rcv{ker..</text></g><g><title>tcp_rcv_established{kernel} (6,161,252,558 cycles, 11.22%)</title><rect x="51.8041%" y="197" width="11.2173%" height="15" fill="rgb(220,39,43)" fg:x="28454003049" fg:w="6161252558"/><text x="52.0541%" y="207.50">tcp_rcv_establish..</text></g><g><title>ip_protocol_deliver_rcu{kernel} (7,661,625,469 cycles, 13.95%)</title><rect x="49.0742%" y="245" width="13.9490%" height="15" fill="rgb(229,68,48)" fg:x="26954581323" fg:w="7661625469"/><text x="49.3242%" y="255.50">ip_protocol_deliver_r..</text></g><g><title>tcp_v4_rcv{kernel} (7,268,963,562 cycles, 13.23%)</title><rect x="49.7891%" y="229" width="13.2341%" height="15" fill="rgb(252,8,32)" fg:x="27347243230" fg:w="7268963562"/><text x="50.0391%" y="239.50">tcp_v4_rcv{kernel}</text></g><g><title>ip_local_deliver_finish{kernel} (8,011,113,853 cycles, 14.59%)</title><rect x="49.0527%" y="261" width="14.5853%" height="15" fill="rgb(223,20,43)" fg:x="26942771969" fg:w="8011113853"/><text x="49.3027%" y="271.50">ip_local_deliver_finis..</text></g><g><title>read_tsc{kernel} (263,829,236 cycles, 0.48%)</title><rect x="63.1577%" y="245" width="0.4803%" height="15" fill="rgb(229,81,49)" fg:x="34690056586" fg:w="263829236"/><text x="63.4077%" y="255.50"></text></g><g><title>__pi_memcpy{kernel} (172,679,453 cycles, 0.31%)</title><rect x="65.0292%" y="197" width="0.3144%" height="15" fill="rgb(236,28,36)" fg:x="35717995596" fg:w="172679453"/><text x="65.2792%" y="207.50"></text></g><g><title>nft_counter_eval{kernel} (158,942,656 cycles, 0.29%)</title><rect x="65.3435%" y="197" width="0.2894%" height="15" fill="rgb(249,185,26)" fg:x="35890675049" fg:w="158942656"/><text x="65.5935%" y="207.50"></text></g><g><title>__SCT__tp_func_amdgpu_dm_ism_event{kernel} (433,742,696 cycles, 0.79%)</title><rect x="65.0059%" y="213" width="0.7897%" height="15" fill="rgb(249,174,33)" fg:x="35705209231" fg:w="433742696"/><text x="65.2559%" y="223.50"></text></g><g><title>nft_counter_eval{kernel} (335,332,988 cycles, 0.61%)</title><rect x="65.7975%" y="213" width="0.6105%" height="15" fill="rgb(233,201,37)" fg:x="36140007271" fg:w="335332988"/><text x="66.0475%" y="223.50"></text></g><g><title>nft_immediate_eval{kernel} (167,683,415 cycles, 0.31%)</title><rect x="66.4080%" y="213" width="0.3053%" height="15" fill="rgb(221,78,26)" fg:x="36475340259" fg:w="167683415"/><text x="66.6580%" y="223.50"></text></g><g><title>nft_do_chain_ipv4{kernel} (1,732,741,370 cycles, 3.15%)</title><rect x="63.7550%" y="245" width="3.1547%" height="15" fill="rgb(250,127,30)" fg:x="35018129230" fg:w="1732741370"/><text x="64.0050%" y="255.50">nft..</text></g><g><title>nft_do_chain{kernel} (1,701,936,432 cycles, 3.10%)</title><rect x="63.8110%" y="229" width="3.0986%" height="15" fill="rgb(230,49,44)" fg:x="35048934168" fg:w="1701936432"/><text x="64.0610%" y="239.50">nft..</text></g><g><title>nf_hook_slow{kernel} (1,757,337,844 cycles, 3.20%)</title><rect x="63.7123%" y="261" width="3.1995%" height="15" fill="rgb(229,67,23)" fg:x="34994723114" fg:w="1757337844"/><text x="63.9623%" y="271.50">nf_..</text></g><g><title>ip_local_deliver{kernel} (9,916,658,422 cycles, 18.05%)</title><rect x="48.9771%" y="277" width="18.0545%" height="15" fill="rgb(249,83,47)" fg:x="26901203803" fg:w="9916658422"/><text x="49.2271%" y="287.50">ip_local_deliver{kernel}</text></g><g><title>ip_rcv_finish_core{kernel} (141,225,607 cycles, 0.26%)</title><rect x="67.0804%" y="277" width="0.2571%" height="15" fill="rgb(215,43,3)" fg:x="36844666215" fg:w="141225607"/><text x="67.3304%" y="287.50"></text></g><g><title>ip_rcv{kernel} (10,341,848,162 cycles, 18.83%)</title><rect x="48.8860%" y="293" width="18.8287%" height="15" fill="rgb(238,154,13)" fg:x="26851175181" fg:w="10341848162"/><text x="49.1360%" y="303.50">ip_rcv{kernel}</text></g><g><title>nf_hook_slow{kernel} (117,475,461 cycles, 0.21%)</title><rect x="67.5008%" y="277" width="0.2139%" height="15" fill="rgb(219,56,2)" fg:x="37075547882" fg:w="117475461"/><text x="67.7508%" y="287.50"></text></g><g><title>__netif_receive_skb_one_core{kernel} (10,388,386,610 cycles, 18.91%)</title><rect x="48.8405%" y="309" width="18.9134%" height="15" fill="rgb(233,0,4)" fg:x="26826178021" fg:w="10388386610"/><text x="49.0905%" y="319.50">__netif_receive_skb_one_core{k..</text></g><g><title>__netif_receive_skb{kernel} (10,390,431,749 cycles, 18.92%)</title><rect x="48.8396%" y="325" width="18.9171%" height="15" fill="rgb(235,30,7)" fg:x="26825727011" fg:w="10390431749"/><text x="49.0896%" y="335.50">__netif_receive_skb{kernel}</text></g><g><title>__napi_poll{kernel} (11,874,284,169 cycles, 21.62%)</title><rect x="48.8180%" y="357" width="21.6186%" height="15" fill="rgb(250,79,13)" fg:x="26813853730" fg:w="11874284169"/><text x="49.0680%" y="367.50">__napi_poll{kernel}</text></g><g><title>process_backlog{kernel} (11,873,674,324 cycles, 21.62%)</title><rect x="48.8191%" y="341" width="21.6175%" height="15" fill="rgb(211,146,34)" fg:x="26814463575" fg:w="11873674324"/><text x="49.0691%" y="351.50">process_backlog{kernel}</text></g><g><title>_raw_spin_lock_irq{kernel} (1,471,979,139 cycles, 2.68%)</title><rect x="67.7568%" y="325" width="2.6799%" height="15" fill="rgb(228,22,38)" fg:x="37216158760" fg:w="1471979139"/><text x="68.0068%" y="335.50">_r..</text></g><g><title>kfree_skbmem{kernel} (135,482,448 cycles, 0.25%)</title><rect x="71.2553%" y="325" width="0.2467%" height="15" fill="rgb(235,168,5)" fg:x="39137788741" fg:w="135482448"/><text x="71.5053%" y="335.50"></text></g><g><title>skb_defer_free_flush{kernel} (586,498,163 cycles, 1.07%)</title><rect x="70.4971%" y="357" width="1.0678%" height="15" fill="rgb(221,155,16)" fg:x="38721319892" fg:w="586498163"/><text x="70.7471%" y="367.50"></text></g><g><title>napi_consume_skb{kernel} (170,029,314 cycles, 0.31%)</title><rect x="71.2553%" y="341" width="0.3096%" height="15" fill="rgb(215,215,53)" fg:x="39137788741" fg:w="170029314"/><text x="71.5053%" y="351.50"></text></g><g><title>net_rx_action{kernel} (12,568,293,758 cycles, 22.88%)</title><rect x="48.6835%" y="373" width="22.8822%" height="15" fill="rgb(223,4,10)" fg:x="26739976868" fg:w="12568293758"/><text x="48.9335%" y="383.50">net_rx_action{kernel}</text></g><g><title>handle_softirqs{kernel} (12,611,369,289 cycles, 22.96%)</title><rect x="48.6183%" y="389" width="22.9606%" height="15" fill="rgb(234,103,6)" fg:x="26704172410" fg:w="12611369289"/><text x="48.8683%" y="399.50">handle_softirqs{kernel}</text></g><g><title>__do_softirq{kernel} (12,629,878,460 cycles, 22.99%)</title><rect x="48.6173%" y="405" width="22.9943%" height="15" fill="rgb(227,97,0)" fg:x="26703622992" fg:w="12629878460"/><text x="48.8673%" y="415.50">__do_softirq{kernel}</text></g><g><title>__local_bh_enable_ip{kernel} (12,639,219,494 cycles, 23.01%)</title><rect x="48.6036%" y="437" width="23.0113%" height="15" fill="rgb(234,150,53)" fg:x="26696052424" fg:w="12639219494"/><text x="48.8536%" y="447.50">__local_bh_enable_ip{kernel}</text></g><g><title>do_softirq.part.0{kernel} (12,639,219,494 cycles, 23.01%)</title><rect x="48.6036%" y="421" width="23.0113%" height="15" fill="rgb(228,201,54)" fg:x="26696052424" fg:w="12639219494"/><text x="48.8536%" y="431.50">do_softirq.part.0{kernel}</text></g><g><title>loopback_xmit{kernel} (765,492,470 cycles, 1.39%)</title><rect x="71.6844%" y="405" width="1.3937%" height="15" fill="rgb(222,22,37)" fg:x="39373450971" fg:w="765492470"/><text x="71.9344%" y="415.50"></text></g><g><title>tcp_wfree{kernel} (631,432,577 cycles, 1.15%)</title><rect x="71.9285%" y="389" width="1.1496%" height="15" fill="rgb(237,53,32)" fg:x="39507510864" fg:w="631432577"/><text x="72.1785%" y="399.50"></text></g><g><title>dev_hard_start_xmit{kernel} (872,777,609 cycles, 1.59%)</title><rect x="71.6158%" y="437" width="1.5890%" height="15" fill="rgb(233,25,53)" fg:x="39335775800" fg:w="872777609"/><text x="71.8658%" y="447.50"></text></g><g><title>xmit_one.constprop.0{kernel} (845,787,075 cycles, 1.54%)</title><rect x="71.6649%" y="421" width="1.5399%" height="15" fill="rgb(210,40,34)" fg:x="39362766334" fg:w="845787075"/><text x="71.9149%" y="431.50"></text></g><g><title>__dev_queue_xmit{kernel} (13,771,396,255 cycles, 25.07%)</title><rect x="48.2119%" y="453" width="25.0726%" height="15" fill="rgb(241,220,44)" fg:x="26480922534" fg:w="13771396255"/><text x="48.4619%" y="463.50">__dev_queue_xmit{kernel}</text></g><g><title>ip_finish_output2{kernel} (14,085,921,901 cycles, 25.65%)</title><rect x="47.6430%" y="485" width="25.6452%" height="15" fill="rgb(235,28,35)" fg:x="26168439728" fg:w="14085921901"/><text x="47.8930%" y="495.50">ip_finish_output2{kernel}</text></g><g><title>neigh_hh_output{kernel} (13,780,925,508 cycles, 25.09%)</title><rect x="48.1983%" y="469" width="25.0899%" height="15" fill="rgb(210,56,17)" fg:x="26473436121" fg:w="13780925508"/><text x="48.4483%" y="479.50">neigh_hh_output{kernel}</text></g><g><title>__ip_finish_output{kernel} (14,177,895,554 cycles, 25.81%)</title><rect x="47.5303%" y="501" width="25.8127%" height="15" fill="rgb(224,130,29)" fg:x="26106561773" fg:w="14177895554"/><text x="47.7803%" y="511.50">__ip_finish_output{kernel}</text></g><g><title>ip_finish_output{kernel} (14,184,971,265 cycles, 25.83%)</title><rect x="47.5204%" y="517" width="25.8255%" height="15" fill="rgb(235,212,8)" fg:x="26101087392" fg:w="14184971265"/><text x="47.7704%" y="527.50">ip_finish_output{kernel}</text></g><g><title>ip_output{kernel} (14,521,079,600 cycles, 26.44%)</title><rect x="47.3489%" y="533" width="26.4375%" height="15" fill="rgb(223,33,50)" fg:x="26006929459" fg:w="14521079600"/><text x="47.5989%" y="543.50">ip_output{kernel}</text></g><g><title>nf_hook_slow{kernel} (172,760,656 cycles, 0.31%)</title><rect x="73.4719%" y="517" width="0.3145%" height="15" fill="rgb(219,149,13)" fg:x="40355248403" fg:w="172760656"/><text x="73.7219%" y="527.50"></text></g><g><title>nf_confirm{kernel} (134,189,323 cycles, 0.24%)</title><rect x="73.5421%" y="501" width="0.2443%" height="15" fill="rgb(250,156,29)" fg:x="40393819736" fg:w="134189323"/><text x="73.7921%" y="511.50"></text></g><g><title>ip_local_out{kernel} (18,915,289,544 cycles, 34.44%)</title><rect x="39.4003%" y="549" width="34.4377%" height="15" fill="rgb(216,193,19)" fg:x="21641034112" fg:w="18915289544"/><text x="39.6503%" y="559.50">ip_local_out{kernel}</text></g><g><title>__ip_queue_xmit{kernel} (18,980,982,247 cycles, 34.56%)</title><rect x="39.2876%" y="565" width="34.5573%" height="15" fill="rgb(216,135,14)" fg:x="21579129844" fg:w="18980982247"/><text x="39.5376%" y="575.50">__ip_queue_xmit{kernel}</text></g><g><title>ip_queue_xmit{kernel} (19,008,992,575 cycles, 34.61%)</title><rect x="39.2842%" y="581" width="34.6083%" height="15" fill="rgb(241,47,5)" fg:x="21577315910" fg:w="19008992575"/><text x="39.5342%" y="591.50">ip_queue_xmit{kernel}</text></g><g><title>skb_clone{kernel} (855,065,283 cycles, 1.56%)</title><rect x="73.8925%" y="581" width="1.5568%" height="15" fill="rgb(233,42,35)" fg:x="40586308485" fg:w="855065283"/><text x="74.1425%" y="591.50"></text></g><g><title>__copy_skb_header{kernel} (697,679,496 cycles, 1.27%)</title><rect x="74.1791%" y="565" width="1.2702%" height="15" fill="rgb(231,13,6)" fg:x="40743694272" fg:w="697679496"/><text x="74.4291%" y="575.50"></text></g><g><title>tcp_update_skb_after_send{kernel} (163,366,970 cycles, 0.30%)</title><rect x="75.4493%" y="581" width="0.2974%" height="15" fill="rgb(207,181,40)" fg:x="41441373768" fg:w="163366970"/><text x="75.6993%" y="591.50"></text></g><g><title>__tcp_transmit_skb{kernel} (20,292,102,649 cycles, 36.94%)</title><rect x="38.8036%" y="597" width="36.9444%" height="15" fill="rgb(254,173,49)" fg:x="21313327883" fg:w="20292102649"/><text x="39.0536%" y="607.50">__tcp_transmit_skb{kernel}</text></g><g><title>bbr_cwnd_event{kernel} (208,247,165 cycles, 0.38%)</title><rect x="75.7489%" y="597" width="0.3791%" height="15" fill="rgb(221,1,38)" fg:x="41605925267" fg:w="208247165"/><text x="75.9989%" y="607.50"></text></g><g><title>tcp_event_new_data_sent{kernel} (637,209,868 cycles, 1.16%)</title><rect x="76.3309%" y="597" width="1.1601%" height="15" fill="rgb(206,124,46)" fg:x="41925581709" fg:w="637209868"/><text x="76.5809%" y="607.50"></text></g><g><title>tcp_rearm_rto{kernel} (140,075,041 cycles, 0.26%)</title><rect x="77.2360%" y="581" width="0.2550%" height="15" fill="rgb(249,21,11)" fg:x="42422716536" fg:w="140075041"/><text x="77.4860%" y="591.50"></text></g><g><title>sk_reset_timer{kernel} (113,598,500 cycles, 0.21%)</title><rect x="77.2842%" y="565" width="0.2068%" height="15" fill="rgb(222,201,40)" fg:x="42449193077" fg:w="113598500"/><text x="77.5342%" y="575.50"></text></g><g><title>__tcp_push_pending_frames{kernel} (21,402,309,679 cycles, 38.97%)</title><rect x="38.7477%" y="629" width="38.9656%" height="15" fill="rgb(235,61,29)" fg:x="21282585486" fg:w="21402309679"/><text x="38.9977%" y="639.50">__tcp_push_pending_frames{kernel}</text></g><g><title>tcp_write_xmit{kernel} (21,387,384,715 cycles, 38.94%)</title><rect x="38.7748%" y="613" width="38.9385%" height="15" fill="rgb(219,207,3)" fg:x="21297510450" fg:w="21387384715"/><text x="39.0248%" y="623.50">tcp_write_xmit{kernel}</text></g><g><title>tcp_push{kernel} (21,404,492,375 cycles, 38.97%)</title><rect x="38.7477%" y="645" width="38.9696%" height="15" fill="rgb(222,56,46)" fg:x="21282585486" fg:w="21404492375"/><text x="38.9977%" y="655.50">tcp_push{kernel}</text></g><g><title>tcp_current_mss{kernel} (179,978,734 cycles, 0.33%)</title><rect x="77.8213%" y="629" width="0.3277%" height="15" fill="rgb(239,76,54)" fg:x="42744244057" fg:w="179978734"/><text x="78.0713%" y="639.50"></text></g><g><title>tcp_send_mss{kernel} (247,487,128 cycles, 0.45%)</title><rect x="77.7223%" y="645" width="0.4506%" height="15" fill="rgb(231,124,27)" fg:x="42689852916" fg:w="247487128"/><text x="77.9723%" y="655.50"></text></g><g><title>__pi_memset{kernel} (625,343,684 cycles, 1.14%)</title><rect x="78.7633%" y="613" width="1.1385%" height="15" fill="rgb(249,195,6)" fg:x="43261616899" fg:w="625343684"/><text x="79.0133%" y="623.50"></text></g><g><title>kmalloc_reserve{kernel} (149,059,866 cycles, 0.27%)</title><rect x="79.9018%" y="613" width="0.2714%" height="15" fill="rgb(237,174,47)" fg:x="43886960583" fg:w="149059866"/><text x="80.1518%" y="623.50"></text></g><g><title>kmem_cache_alloc_node_noprof{kernel} (111,667,127 cycles, 0.20%)</title><rect x="79.9699%" y="597" width="0.2033%" height="15" fill="rgb(206,201,31)" fg:x="43924353322" fg:w="111667127"/><text x="80.2199%" y="607.50"></text></g><g><title>__alloc_skb{kernel} (1,528,570,047 cycles, 2.78%)</title><rect x="78.1947%" y="629" width="2.7830%" height="15" fill="rgb(231,57,52)" fg:x="42949328100" fg:w="1528570047"/><text x="78.4447%" y="639.50">__..</text></g><g><title>kmem_cache_alloc_node_noprof{kernel} (441,877,698 cycles, 0.80%)</title><rect x="80.1732%" y="613" width="0.8045%" height="15" fill="rgb(248,177,22)" fg:x="44036020449" fg:w="441877698"/><text x="80.4232%" y="623.50"></text></g><g><title>mem_cgroup_sk_charge{kernel} (236,407,678 cycles, 0.43%)</title><rect x="81.0671%" y="613" width="0.4304%" height="15" fill="rgb(215,211,37)" fg:x="44527007365" fg:w="236407678"/><text x="81.3171%" y="623.50"></text></g><g><title>tcp_sendmsg_locked{kernel} (24,633,053,575 cycles, 44.85%)</title><rect x="36.6685%" y="661" width="44.8476%" height="15" fill="rgb(241,128,51)" fg:x="20140606946" fg:w="24633053575"/><text x="36.9185%" y="671.50">tcp_sendmsg_locked{kernel}</text></g><g><title>tcp_stream_alloc_skb{kernel} (1,836,320,477 cycles, 3.34%)</title><rect x="78.1729%" y="645" width="3.3433%" height="15" fill="rgb(227,165,31)" fg:x="42937340044" fg:w="1836320477"/><text x="78.4229%" y="655.50">tcp..</text></g><g><title>sk_forced_mem_schedule{kernel} (259,320,643 cycles, 0.47%)</title><rect x="81.0440%" y="629" width="0.4721%" height="15" fill="rgb(228,167,24)" fg:x="44514339878" fg:w="259320643"/><text x="81.2940%" y="639.50"></text></g><g><title>tcp_skb_entail{kernel} (350,392,717 cycles, 0.64%)</title><rect x="81.5161%" y="661" width="0.6379%" height="15" fill="rgb(228,143,12)" fg:x="44773660521" fg:w="350392717"/><text x="81.7661%" y="671.50"></text></g><g><title>inet_sendmsg{kernel} (25,626,895,470 cycles, 46.66%)</title><rect x="35.5048%" y="693" width="46.6570%" height="15" fill="rgb(249,149,8)" fg:x="19501418199" fg:w="25626895470"/><text x="35.7548%" y="703.50">inet_sendmsg{kernel}</text></g><g><title>tcp_sendmsg{kernel} (25,615,818,993 cycles, 46.64%)</title><rect x="35.5250%" y="677" width="46.6369%" height="15" fill="rgb(243,35,44)" fg:x="19512494676" fg:w="25615818993"/><text x="35.7750%" y="687.50">tcp_sendmsg{kernel}</text></g><g><title>__sys_sendto{kernel} (25,882,233,952 cycles, 47.12%)</title><rect x="35.1608%" y="709" width="47.1219%" height="15" fill="rgb(246,89,9)" fg:x="19312449199" fg:w="25882233952"/><text x="35.4108%" y="719.50">__sys_sendto{kernel}</text></g><g><title>fdget{kernel} (341,788,042 cycles, 0.62%)</title><rect x="82.2827%" y="709" width="0.6223%" height="15" fill="rgb(233,213,13)" fg:x="45194683151" fg:w="341788042"/><text x="82.5327%" y="719.50"></text></g><g><title>do_syscall_64{kernel} (26,601,953,805 cycles, 48.43%)</title><rect x="34.4817%" y="757" width="48.4322%" height="15" fill="rgb(233,141,41)" fg:x="18939473261" fg:w="26601953805"/><text x="34.7317%" y="767.50">do_syscall_64{kernel}</text></g><g><title>x64_sys_call{kernel} (26,242,828,551 cycles, 47.78%)</title><rect x="35.1356%" y="741" width="47.7784%" height="15" fill="rgb(239,167,4)" fg:x="19298598515" fg:w="26242828551"/><text x="35.3856%" y="751.50">x64_sys_call{kernel}</text></g><g><title>__x64_sys_sendto{kernel} (26,228,977,867 cycles, 47.75%)</title><rect x="35.1608%" y="725" width="47.7532%" height="15" fill="rgb(209,217,16)" fg:x="19312449199" fg:w="26228977867"/><text x="35.4108%" y="735.50">__x64_sys_sendto{kernel}</text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (26,657,559,230 cycles, 48.53%)</title><rect x="34.4549%" y="773" width="48.5335%" height="15" fill="rgb(219,88,35)" fg:x="18924742275" fg:w="26657559230"/><text x="34.7049%" y="783.50">entry_SYSCALL_64_after_hwframe{kernel}</text></g><g><title>net_write_packet(NET*, unsigned char const*, unsigned long){libmyodbc26a.so} (27,519,137,213 cycles, 50.10%)</title><rect x="33.1363%" y="853" width="50.1021%" height="15" fill="rgb(220,193,23)" fg:x="18200481539" fg:w="27519137213"/><text x="33.3863%" y="863.50">net_write_packet(NET*, unsigned char const*, unsigned long){libmyodbc26a.so}</text></g><g><title>vio_write(Vio*, unsigned char const*, unsigned long){libmyodbc26a.so} (27,234,172,471 cycles, 49.58%)</title><rect x="33.6551%" y="837" width="49.5833%" height="15" fill="rgb(230,90,52)" fg:x="18485446281" fg:w="27234172471"/><text x="33.9051%" y="847.50">vio_write(Vio*, unsigned char const*, unsigned long){libmyodbc26a.so}</text></g><g><title>send{libc.so.6} (27,060,697,684 cycles, 49.27%)</title><rect x="33.9709%" y="821" width="49.2674%" height="15" fill="rgb(252,106,19)" fg:x="18658921068" fg:w="27060697684"/><text x="34.2209%" y="831.50">send{libc.so.6}</text></g><g><title>__syscall_cancel{libc.so.6} (27,059,229,766 cycles, 49.26%)</title><rect x="33.9736%" y="805" width="49.2648%" height="15" fill="rgb(206,74,20)" fg:x="18660388986" fg:w="27059229766"/><text x="34.2236%" y="815.50">__syscall_cancel{libc.so.6}</text></g><g><title>__internal_syscall_cancel{inlined} (26,971,373,054 cycles, 49.10%)</title><rect x="34.1336%" y="789" width="49.1048%" height="15" fill="rgb(230,138,44)" fg:x="18748245698" fg:w="26971373054"/><text x="34.3836%" y="799.50">__internal_syscall_cancel{inlined}</text></g><g><title>syscall_return_via_sysret{kernel} (137,317,247 cycles, 0.25%)</title><rect x="82.9884%" y="773" width="0.2500%" height="15" fill="rgb(235,182,43)" fg:x="45582301505" fg:w="137317247"/><text x="83.2384%" y="783.50"></text></g><g><title>net_flush(NET*){libmyodbc26a.so} (27,560,011,749 cycles, 50.18%)</title><rect x="33.0868%" y="869" width="50.1765%" height="15" fill="rgb(242,16,51)" fg:x="18173285188" fg:w="27560011749"/><text x="33.3368%" y="879.50">net_flush(NET*){libmyodbc26a.so}</text></g><g><title>net_write_command(NET*, unsigned char, unsigned char const*, unsigned long, unsigned char const*, unsigned long){libmyodbc26a.so} (28,025,894,868 cycles, 51.02%)</title><rect x="32.2451%" y="885" width="51.0247%" height="15" fill="rgb(248,9,4)" fg:x="17710991895" fg:w="28025894868"/><text x="32.4951%" y="895.50">net_write_command(NET*, unsigned char, unsigned char const*, unsigned long, unsigned..</text></g><g><title>cli_advanced_command{libmyodbc26a.so} (28,366,157,141 cycles, 51.64%)</title><rect x="31.6510%" y="901" width="51.6442%" height="15" fill="rgb(210,31,22)" fg:x="17384678492" fg:w="28366157141"/><text x="31.9010%" y="911.50">cli_advanced_command{libmyodbc26a.so}</text></g><g><title>[unknown]{libmyodbc26a.so} (43,677,397,462 cycles, 79.52%)</title><rect x="4.0950%" y="917" width="79.5203%" height="15" fill="rgb(239,54,39)" fg:x="2249228139" fg:w="43677397462"/><text x="4.3450%" y="927.50">[unknown]{libmyodbc26a.so}</text></g><g><title>mysql_get_server_version{libmyodbc26a.so} (214,610,853 cycles, 0.39%)</title><rect x="83.9302%" y="917" width="0.3907%" height="15" fill="rgb(230,99,41)" fg:x="46099596962" fg:w="214610853"/><text x="84.1802%" y="927.50"></text></g><g><title>__GI_____strtoull_l_internal{libc.so.6} (191,904,027 cycles, 0.35%)</title><rect x="83.9715%" y="901" width="0.3494%" height="15" fill="rgb(253,106,12)" fg:x="46122303788" fg:w="191904027"/><text x="84.2215%" y="911.50"></text></g><g><title>[unknown]{libmyodbc26a.so} (303,412,202 cycles, 0.55%)</title><rect x="85.5870%" y="901" width="0.5524%" height="15" fill="rgb(213,46,41)" fg:x="47009600293" fg:w="303412202"/><text x="85.8370%" y="911.50"></text></g><g><title>mysql_int_serialize_param_data{libmyodbc26a.so} (1,203,722,553 cycles, 2.19%)</title><rect x="84.3209%" y="917" width="2.1915%" height="15" fill="rgb(215,133,35)" fg:x="46314207815" fg:w="1203722553"/><text x="84.5709%" y="927.50">m..</text></g><g><title>cli_stmt_execute(MYSQL_STMT*){libmyodbc26a.so} (45,484,977,379 cycles, 82.81%)</title><rect x="3.8246%" y="933" width="82.8112%" height="15" fill="rgb(213,28,5)" fg:x="2100687077" fg:w="45484977379"/><text x="4.0746%" y="943.50">cli_stmt_execute(MYSQL_STMT*){libmyodbc26a.so}</text></g><g><title>mysql_stmt_execute{libmyodbc26a.so} (45,704,813,466 cycles, 83.21%)</title><rect x="3.5394%" y="949" width="83.2114%" height="15" fill="rgb(215,77,49)" fg:x="1944044203" fg:w="45704813466"/><text x="3.7894%" y="959.50">mysql_stmt_execute{libmyodbc26a.so}</text></g><g><title>do_query(STMT*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;){libmyodbc26a.so} (45,796,529,371 cycles, 83.38%)</title><rect x="3.3861%" y="965" width="83.3784%" height="15" fill="rgb(248,100,22)" fg:x="1859860437" fg:w="45796529371"/><text x="3.6361%" y="975.50">do_query(STMT*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;){libmyodbc26a.so}</text></g><g><title>[unknown]{unknown} (46,637,038,724 cycles, 84.91%)</title><rect x="2.0460%" y="981" width="84.9087%" height="15" fill="rgb(208,67,9)" fg:x="1123796406" fg:w="46637038724"/><text x="2.2960%" y="991.50">[unknown]{unknown}</text></g><g><title>__printf_buffer{libc.so.6} (162,917,097 cycles, 0.30%)</title><rect x="87.1251%" y="853" width="0.2966%" height="15" fill="rgb(219,133,21)" fg:x="47854425515" fg:w="162917097"/><text x="87.3751%" y="863.50"></text></g><g><title>__sprintf_chk{libc.so.6} (258,015,972 cycles, 0.47%)</title><rect x="87.0894%" y="885" width="0.4698%" height="15" fill="rgb(246,46,29)" fg:x="47834825210" fg:w="258015972"/><text x="87.3394%" y="895.50"></text></g><g><title>__vsprintf_internal{libc.so.6} (252,734,362 cycles, 0.46%)</title><rect x="87.0990%" y="869" width="0.4601%" height="15" fill="rgb(246,185,52)" fg:x="47840106820" fg:w="252734362"/><text x="87.3490%" y="879.50"></text></g><g><title>_start{runner} (268,020,208 cycles, 0.49%)</title><rect x="87.0724%" y="981" width="0.4880%" height="15" fill="rgb(252,136,11)" fg:x="47825489465" fg:w="268020208"/><text x="87.3224%" y="991.50"></text></g><g><title>__libc_start_main@@GLIBC_2.34{libc.so.6} (268,020,208 cycles, 0.49%)</title><rect x="87.0724%" y="965" width="0.4880%" height="15" fill="rgb(219,138,53)" fg:x="47825489465" fg:w="268020208"/><text x="87.3224%" y="975.50"></text></g><g><title>call_init{inlined} (268,020,208 cycles, 0.49%)</title><rect x="87.0724%" y="949" width="0.4880%" height="15" fill="rgb(211,51,23)" fg:x="47825489465" fg:w="268020208"/><text x="87.3224%" y="959.50"></text></g><g><title>__libc_start_call_main{libc.so.6} (268,020,208 cycles, 0.49%)</title><rect x="87.0724%" y="933" width="0.4880%" height="15" fill="rgb(247,221,28)" fg:x="47825489465" fg:w="268020208"/><text x="87.3224%" y="943.50"></text></g><g><title>main{runner} (268,020,208 cycles, 0.49%)</title><rect x="87.0724%" y="917" width="0.4880%" height="15" fill="rgb(251,222,45)" fg:x="47825489465" fg:w="268020208"/><text x="87.3224%" y="927.50"></text></g><g><title>t6{runner} (268,018,409 cycles, 0.49%)</title><rect x="87.0724%" y="901" width="0.4880%" height="15" fill="rgb(217,162,53)" fg:x="47825491264" fg:w="268018409"/><text x="87.3224%" y="911.50"></text></g><g><title>do_query(STMT*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;){libmyodbc26a.so} (336,013,824 cycles, 0.61%)</title><rect x="87.8167%" y="981" width="0.6118%" height="15" fill="rgb(229,93,14)" fg:x="48234297635" fg:w="336013824"/><text x="88.0667%" y="991.50"></text></g><g><title>__strlen_evex{libc.so.6} (1,329,887,287 cycles, 2.42%)</title><rect x="88.9253%" y="965" width="2.4212%" height="15" fill="rgb(209,67,49)" fg:x="48843246757" fg:w="1329887287"/><text x="89.1753%" y="975.50">__..</text></g><g><title>insert_param(STMT*, MYSQL_BIND*, DESC*, DESCREC*, DESCREC*, unsigned long){libmyodbc26a.so} (327,328,252 cycles, 0.60%)</title><rect x="91.6720%" y="965" width="0.5959%" height="15" fill="rgb(213,87,29)" fg:x="50351898485" fg:w="327328252"/><text x="91.9220%" y="975.50"></text></g><g><title>__mpn_cmp{libc.so.6} (111,641,454 cycles, 0.20%)</title><rect x="93.1953%" y="869" width="0.2033%" height="15" fill="rgb(205,151,52)" fg:x="51188552744" fg:w="111641454"/><text x="93.4453%" y="879.50"></text></g><g><title>__mpn_divrem{libc.so.6} (460,827,636 cycles, 0.84%)</title><rect x="96.5039%" y="837" width="0.8390%" height="15" fill="rgb(253,215,39)" fg:x="53005854325" fg:w="460827636"/><text x="96.7539%" y="847.50"></text></g><g><title>udiv_qrnnd_x86{inlined} (149,144,286 cycles, 0.27%)</title><rect x="97.0714%" y="821" width="0.2715%" height="15" fill="rgb(221,220,41)" fg:x="53317537675" fg:w="149144286"/><text x="97.3214%" y="831.50"></text></g><g><title>hack_digit{inlined} (1,131,064,806 cycles, 2.06%)</title><rect x="95.2845%" y="853" width="2.0592%" height="15" fill="rgb(218,133,21)" fg:x="52336060200" fg:w="1131064806"/><text x="95.5345%" y="863.50">h..</text></g><g><title>hack_digit{libc.so.6} (173,254,362 cycles, 0.32%)</title><rect x="97.3437%" y="853" width="0.3154%" height="15" fill="rgb(221,193,43)" fg:x="53467125006" fg:w="173254362"/><text x="97.5937%" y="863.50"></text></g><g><title>__printf_fp_buffer_1.isra.0{libc.so.6} (2,115,749,437 cycles, 3.85%)</title><rect x="93.8080%" y="869" width="3.8520%" height="15" fill="rgb(240,128,52)" fg:x="51525102175" fg:w="2115749437"/><text x="94.0580%" y="879.50">__pr..</text></g><g><title>__printf_fp_l_buffer{libc.so.6} (2,700,741,623 cycles, 4.92%)</title><rect x="92.8125%" y="885" width="4.9170%" height="15" fill="rgb(253,114,12)" fg:x="50978290205" fg:w="2700741623"/><text x="93.0625%" y="895.50">__prin..</text></g><g><title>__printf_buffer{libc.so.6} (3,063,337,747 cycles, 5.58%)</title><rect x="92.3369%" y="901" width="5.5772%" height="15" fill="rgb(215,223,47)" fg:x="50717106897" fg:w="3063337747"/><text x="92.5869%" y="911.50">__print..</text></g><g><title>__printf_buffer_snprintf_done{inlined} (3,104,707,834 cycles, 5.65%)</title><rect x="92.3313%" y="917" width="5.6525%" height="15" fill="rgb(248,225,23)" fg:x="50714028241" fg:w="3104707834"/><text x="92.5813%" y="927.50">__print..</text></g><g><title>__snprintf_chk{libc.so.6} (3,125,461,178 cycles, 5.69%)</title><rect x="92.3026%" y="949" width="5.6903%" height="15" fill="rgb(250,108,0)" fg:x="50698242708" fg:w="3125461178"/><text x="92.5526%" y="959.50">__snpri..</text></g><g><title>__vsnprintf_internal{libc.so.6} (3,112,725,606 cycles, 5.67%)</title><rect x="92.3258%" y="933" width="5.6671%" height="15" fill="rgb(228,208,7)" fg:x="50710978280" fg:w="3112725606"/><text x="92.5758%" y="943.50">__vsnpr..</text></g><g><title>myodbc_d2str{libmyodbc26a.so} (3,149,124,142 cycles, 5.73%)</title><rect x="92.2689%" y="965" width="5.7334%" height="15" fill="rgb(244,45,10)" fg:x="50679731734" fg:w="3149124142"/><text x="92.5189%" y="975.50">myodbc_..</text></g><g><title>myodbc_int10_to_str{libmyodbc26a.so} (138,700,119 cycles, 0.25%)</title><rect x="98.0168%" y="965" width="0.2525%" height="15" fill="rgb(207,125,25)" fg:x="53836835120" fg:w="138700119"/><text x="98.2668%" y="975.50"></text></g><g><title>insert_params(STMT*, unsigned long, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp;){libmyodbc26a.so} (5,445,473,702 cycles, 9.91%)</title><rect x="88.5727%" y="981" width="9.9142%" height="15" fill="rgb(210,195,18)" fg:x="48649563174" fg:w="5445473702"/><text x="88.8227%" y="991.50">insert_params(..</text></g><g><title>my_SQLExecute(STMT*){libmyodbc26a.so} (283,603,388 cycles, 0.52%)</title><rect x="98.5352%" y="981" width="0.5163%" height="15" fill="rgb(249,80,12)" fg:x="54121553605" fg:w="283603388"/><text x="98.7852%" y="991.50"></text></g><g><title>all (54,926,124,735 cycles, 100%)</title><rect x="0.0000%" y="1013" width="100.0000%" height="15" fill="rgb(221,65,9)" fg:x="0" fg:w="54926124735"/><text x="0.2500%" y="1023.50"></text></g><g><title>runner (54,926,124,735 cycles, 100.00%)</title><rect x="0.0000%" y="997" width="100.0000%" height="15" fill="rgb(235,49,36)" fg:x="0" fg:w="54926124735"/><text x="0.2500%" y="1007.50">runner</text></g></svg></svg>

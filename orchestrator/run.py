@@ -53,6 +53,10 @@ STACKS["php-mysqli"] = ("stacks/php", ["php", "runner.php", "--driver", "mysqli"
 STACKS["php-pdo-mysql"] = ("stacks/php", ["php", "runner.php", "--driver", "pdo"], False)
 for _d in ("mysql2", "trilogy"):
     STACKS["rb-" + _d] = ("stacks/ruby", ["./run", "--driver", _d], True)
+# Tier 3: asyncio drivers and the X Protocol (Percona only)
+for _d in ("aiomysql", "asyncmy"):
+    STACKS["py-" + _d] = ("stacks/python", ["venv/bin/python", "aio.py", "--driver", _d], False)
+STACKS["py-mysqlx"] = ("stacks/python", ["venv/bin/python", "xdev.py", "--driver", "mysqlx"], False)
 for _f in ("activerecord", "sequel"):
     STACKS["rb-" + _f] = ("stacks/ruby", ["./fw", "--fw", _f], True)
 STACKS["dotnet-mysqlconnector"] = ("stacks/dotnet", ["./run", "--driver", "mysqlconnector"], True)
@@ -75,6 +79,14 @@ STACKS["cpp-mysql-connector"] = ("stacks/cpp", ["./run-mysql-connector"], False)
 STACKS["cpp-mariadb"] = ("stacks/cpp", ["./run-mariadb"], False)
 for _d in ("mysql", "sqlx"):
     STACKS["rust-" + _d] = ("stacks/rust", ["./target/release/runner", "--driver", _d], False)
+for _d in ("mysql", "mariadb"):   # Tier 3: Perl DBI
+    STACKS["perl-dbd-" + _d] = ("stacks/perl", ["./run", "--driver", _d], False)
+for _d in ("mysql", "mariadb"):   # Tier 3: ODBC through unixODBC
+    STACKS["odbc-" + _d] = ("stacks/odbc", ["./run", "--driver", _d], False)
+for _d in ("mysql", "mariadb"):   # Tier 3: R2DBC (JIT: adaptive warm-up)
+    STACKS["java-r2dbc-" + _d] = ("stacks/java", ["./run", "--r2dbc", _d], True)
+STACKS["node-xdevapi"] = ("stacks/node", ["/opt/node/bin/node", "xdev.mjs"], True)   # Tier 3: X Protocol (TLS cells only)
+STACKS["rust-mysql-async"] = ("stacks/rust", ["./target/release/runner", "--driver", "mysql_async"], False)   # Tier 3
 for _f in ("diesel", "seaorm"):
     STACKS["rust-" + _f] = ("stacks/rust", ["./fw/target/release/fwrunner", "--fw", _f], False)
 

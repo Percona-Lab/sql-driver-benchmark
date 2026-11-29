@@ -226,6 +226,106 @@ mod sqlx_drv {
     }
 }
 
+// ======================================================================== mysql_async (tokio current-thread runtime)
+mod async_drv {
+    use super::*;
+    use mysql_async::{prelude::*, *};
+    fn opts(tls: &str, sock: bool) -> Opts {
+        let mut b = OptsBuilder::default().user(Some(e("DB_USER", "bench"))).pass(Some(e("DB_PASS", "bench"))).db_name(Some(e("DB_NAME", "bench")))
+            .prefer_socket(false);   // as for the sync crate: keep TCP connections on TCP
+        b = if sock { b.socket(Some(e("DB_SOCKET", ""))) } else { b.ip_or_hostname(e("DB_HOST", "127.0.0.1")).tcp_port(e("DB_PORT", "3306").parse().unwrap()) };
+        b = match tls {
+            "off" => b,
+            "on" => b.ssl_opts(Some(SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true))),
+            _ => b.ssl_opts(Some(SslOpts::default().with_root_certs(vec![std::path::PathBuf::from(e("DB_CA", "")).into()]))),
+        };
+        b.into()
+    }
+    pub async fn connect(tls: &str, sock: bool) -> R<Conn> { Ok(Conn::new(opts(tls, sock)).await?) }
+    pub async fn cipher(c: &mut Conn) -> String {
+        c.query_first::<(String, String), _>("SHOW SESSION STATUS LIKE 'Ssl_cipher'").await.ok().flatten().map(|r| r.1).filter(|v| !v.is_empty()).unwrap_or("none".into())
+    }
+    fn touch_row(row: Row, nn: &mut i64, isum: &mut i64, slen: &mut i64) {
+        let types: Vec<u8> = row.columns_ref().iter().map(|c| c.column_type() as u8).collect();
+        for (i, val) in row.unwrap().into_iter().enumerate().skip(1) {
+            if val == Value::NULL { continue; }
+            *nn += 1;
+            if INT_T.contains(&types[i]) { *isum += from_value::<i64>(val); }
+            else if STR_T.contains(&types[i]) { *slen += from_value::<String>(val).len() as i64; }
+        }
+    }
+    pub async fn step(a: &Args, c: &mut Conn, ids: &[i32], ops: &mut i64) -> R<String> {
+        let v = a.variant.as_str();
+        match a.test.as_str() {
+            "T1" => { let n = if t1_mode(v) == "off" { 10000 } else { 2000 }; for _ in 0..n { connect(t1_mode(v), v == "socket").await?.disconnect().await?; } *ops = n; Ok(n.to_string()) }
+            "T2" => {
+                let mut s = 0i64;
+                match v {
+                    "literal" => for id in ids { s += c.query_first::<i64, _>(format!("SELECT v FROM t_int WHERE id = {id}")).await?.unwrap(); },
+                    "param" => for id in ids { s += c.exec_first::<i64, _, _>("SELECT v FROM t_int WHERE id = ?", (id,)).await?.unwrap(); }, // statement cache
+                    _ => { let st = c.prep("SELECT v FROM t_int WHERE id = ?").await?; for id in ids { s += c.exec_first::<i64, _, _>(&st, (id,)).await?.unwrap(); } }
+                }
+                *ops = ids.len() as i64; Ok(s.to_string())
+            }
+            "T3" => {
+                let mut s = 0i64; let sql = "SELECT v FROM t_int";
+                match v {
+                    "text-buffered" => for x in c.query::<i64, _>(sql).await? { s += x },
+                    "text-streamed" => { c.query_iter(sql).await?.for_each(|r: Row| s += r.get::<i64, _>(0).unwrap()).await?; }
+                    "binary-buffered" => for x in c.exec::<i64, _, _>(sql, ()).await? { s += x },
+                    _ => { c.exec_iter(sql, ()).await?.for_each(|r: Row| s += r.get::<i64, _>(0).unwrap()).await?; }
+                }
+                *ops = 1_000_000; Ok(s.to_string())
+            }
+            "T4" => {
+                let sql = if v.starts_with("int") { "SELECT * FROM t_wide_int" } else { "SELECT * FROM t_wide_mix" };
+                let (mut nn, mut isum, mut slen, mut n) = (0i64, 0i64, 0i64, 0i64);
+                let each = |row: Row| { n += 1; touch_row(row, &mut nn, &mut isum, &mut slen); };
+                if v.ends_with("binary") { c.exec_iter(sql, ()).await?.for_each(each).await?; } else { c.query_iter(sql).await?.for_each(each).await?; }
+                *ops = n * 100; Ok((nn + isum + slen).to_string())
+            }
+            "T5" => {
+                let (sql, parse) = t5_sql(v); let (mut ck, mut bytes) = (0i64, 0i64);
+                for _ in 0..20 {
+                    ck = 0;
+                    for doc in c.query::<Vec<u8>, _>(&sql).await? {
+                        ck += touch(&doc); bytes += doc.len() as i64;
+                        if parse { let _: serde_json::Value = serde_json::from_slice(&doc)?; }
+                    }
+                }
+                *ops = bytes / 1024; Ok(ck.to_string())
+            }
+            _ => {
+                match v {
+                    "sqltext" => for st in (1..=1_000_000i64).step_by(1000) {
+                        let vals: Vec<String> = (st..st + 1000).map(|i| format!("({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5)).collect();
+                        c.query_drop(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vals.join(","))).await?;
+                    },
+                    "multiparam" => {
+                        let st = c.prep(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vec!["(?,?,?,?)"; 1000].join(","))).await?;
+                        for s0 in (1..=1_000_000i64).step_by(1000) {
+                            let p: Vec<Value> = (s0..s0 + 1000).flat_map(|i| [Value::from(i), Value::from(i * 3), Value::from(row_b(i)), Value::from(i as f64 * 0.5)]).collect();
+                            c.exec_drop(&st, Params::Positional(p)).await?;
+                        }
+                    }
+                    _ => {   // exec_batch: the crate's batch API (executes the prepared statement once per row)
+                        let st = c.prep("INSERT INTO t_bulk (id,a,b,c) VALUES (?,?,?,?)").await?;
+                        for s0 in (1..=1_000_000i64).step_by(1000) {
+                            c.exec_batch(&st, (s0..s0 + 1000).map(|i| (i, i * 3, row_b(i), i as f64 * 0.5))).await?;
+                        }
+                    }
+                }
+                *ops = 1000; Ok(String::new())
+            }
+        }
+    }
+    pub async fn exec(c: &mut Conn, sql: &str) -> R<()> { Ok(c.query_drop(sql).await?) }
+    pub async fn verify6(c: &mut Conn) -> R<String> {
+        let r: (i64, i64, i64) = c.query_first("SELECT COUNT(*), CAST(SUM(a) AS SIGNED), CAST(SUM(CHAR_LENGTH(b)) AS SIGNED) FROM t_bulk").await?.unwrap();
+        Ok(format!("{}:{}:{}", r.0, r.1, r.2))
+    }
+}
+
 // ======================================================================== main
 fn main() {
     let rss_start = status_kb("VmRSS:");
@@ -253,15 +353,41 @@ fn main() {
 fn run(a: &Args, rss_start: i64) -> R<()> {
     if a.config != "default" { return na("Rust driver options are covered by the explicit variants"); }
     if a.test == "T1" && a.variant.contains("resume") { return na("Rust drivers expose no TLS session resumption control"); }
-    let stack = if a.driver == "sqlx" { "rust-sqlx" } else { "rust-mysql" };
-    let lib = if a.driver == "sqlx" { format!("sqlx {}", env!("SQLX_VERSION")) } else { format!("mysql {}", env!("MYSQL_VERSION")) };
+    let (stack, lib) = match a.driver.as_str() {
+        "sqlx" => ("rust-sqlx", format!("sqlx {}", env!("SQLX_VERSION"))),
+        "mysql_async" => ("rust-mysql-async", format!("mysql_async {}", env!("MYSQL_ASYNC_VERSION"))),
+        _ => ("rust-mysql", format!("mysql {}", env!("MYSQL_VERSION"))),
+    };
     let mut meta = serde_json::json!({"stack": stack, "lib": lib, "test": a.test, "variant": a.variant, "config": a.config, "server": a.server});
     let tls = e("DB_TLS", "off");
     let ids: Vec<i32> = if a.test == "T2" { fs::read_to_string(format!("{}/ids_200k.txt", e("DATA_DIR", "/root/bench/data")))?.lines().map(|l| l.parse().unwrap()).collect() } else { vec![] };
     let mut iters = vec![];
     let mut ops = 0i64;
     let mut perf = Perf::open();
-    if a.driver == "sqlx" {
+    if a.driver == "mysql_async" {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async {
+            if a.test == "T0" {
+                perf = Perf::open(); let m = Meter::begin(&mut perf);
+                let mut c = async_drv::connect(&tls, false).await?; async_drv::exec(&mut c, "SELECT 1").await?;
+                iters.push(m.end(&mut perf, "1".into())); meta["tls"] = async_drv::cipher(&mut c).await.into(); meta["rss_start_kb"] = rss_start.into(); ops = 1;
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            if a.test == "T1" { let mut c2 = async_drv::connect(t1_mode(&a.variant), a.variant == "socket").await?; meta["tls"] = async_drv::cipher(&mut c2).await.into(); c2.disconnect().await?; }
+            let mut c = async_drv::connect(&tls, false).await?;
+            if a.test != "T1" { meta["tls"] = async_drv::cipher(&mut c).await.into(); }
+            meta["rss_baseline_kb"] = status_kb("VmRSS:").into();
+            perf = Perf::open();
+            for k in 0..a.warmup + a.iters {
+                if a.test == "T6" { async_drv::exec(&mut c, "TRUNCATE TABLE t_bulk").await?; }
+                if k < a.warmup { async_drv::step(a, &mut c, &ids, &mut ops).await?; continue; }
+                let m = Meter::begin(&mut perf); let ck = async_drv::step(a, &mut c, &ids, &mut ops).await; let mut r = m.end(&mut perf, ck?);
+                if a.test == "T6" { r["checksum"] = async_drv::verify6(&mut c).await?.into(); }
+                iters.push(r);
+            }
+            Ok(())
+        })?;
+    } else if a.driver == "sqlx" {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         rt.block_on(async {
             if a.test == "T0" {

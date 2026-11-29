@@ -34,18 +34,29 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (tls-verify) | 38 | 1 | 3 |  | 44 | 5 | 3 |  |  | 4 | 4 | 69 |  |  | 31 | [svg](../results/profiles/svg/ps/go-sql-driver/T1-tls-verify-default.svg) |
 | java-connector-j (tls-verify) | 68 |  |  |  | 28 | 1 | 1 |  |  |  | 1 | 98 |  |  | 2 | [svg](../results/profiles/svg/ps/java-connector-j/T1-tls-verify-default.svg) |
 | java-mariadb-j (tls-verify) | 38 |  |  |  | 55 | 2 | 1 |  |  | 1 | 2 | 96 |  |  | 4 | [svg](../results/profiles/svg/ps/java-mariadb-j/T1-tls-verify-default.svg) |
+| java-r2dbc-mariadb (tls-verify) | 36 |  |  |  | 56 | 2 | 1 |  |  | 1 | 2 | 24 |  |  | 76 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T1-tls-verify-default.svg) |
+| java-r2dbc-mysql (tls-verify) | 52 |  |  |  | 39 | 3 | 2 |  |  | 2 | 3 | 25 |  |  | 75 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T1-tls-verify-default.svg) |
 | node-mariadb (tls-verify) | 10 | 1 | 8 | 42 | 28 | 4 | 2 |  |  | 2 | 4 | 37 |  | 5 | 58 | [svg](../results/profiles/svg/ps/node-mariadb/T1-tls-verify-default.svg) |
 | node-mysql2 (tls-verify) | 10 | 3 | 12 | 42 | 24 | 4 | 2 |  |  | 1 | 3 | 32 |  | 8 | 61 | [svg](../results/profiles/svg/ps/node-mysql2/T1-tls-verify-default.svg) |
+| node-xdevapi (tls-verify) | 12 | 1 | 8 | 42 | 26 | 4 | 2 |  |  | 2 | 4 | 43 |  | 7 | 50 | [svg](../results/profiles/svg/ps/node-xdevapi/T1-tls-verify-default.svg) |
+| odbc-mariadb (tls-verify) | 26 | 2 | 6 |  | 52 | 5 | 3 |  |  | 2 | 5 | 83 |  |  | 17 | [svg](../results/profiles/svg/ps/odbc-mariadb/T1-tls-verify-default.svg) |
+| odbc-mysql (tls-verify) | 31 | 2 | 6 |  | 49 | 4 | 4 |  |  |  | 4 | 85 |  |  | 15 | [svg](../results/profiles/svg/ps/odbc-mysql/T1-tls-verify-default.svg) |
+| perl-dbd-mariadb (tls-verify) | 24 | 1 | 5 |  | 54 | 5 | 4 |  |  | 2 | 5 | 75 |  |  | 25 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T1-tls-verify-default.svg) |
+| perl-dbd-mysql (tls-verify) | 26 | 1 | 5 |  | 55 | 4 | 4 |  |  |  | 4 | 76 |  |  | 24 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T1-tls-verify-default.svg) |
 | php-mysqli (tls-verify) | 18 | 2 | 6 | 1 | 61 | 4 | 2 |  |  | 2 | 4 | 82 |  |  | 18 | [svg](../results/profiles/svg/ps/php-mysqli/T1-tls-verify-default.svg) |
 | php-pdo-mysql (tls-verify) | 17 | 1 | 6 | 2 | 61 | 4 | 2 |  |  | 2 | 4 | 81 |  |  | 19 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T1-tls-verify-default.svg) |
+| py-aiomysql (tls-verify) | 16 | 1 | 6 | 22 | 42 | 5 | 2 |  |  | 1 | 5 | 24 |  | 65 | 12 | [svg](../results/profiles/svg/ps/py-aiomysql/T1-tls-verify-default.svg) |
+| py-asyncmy (tls-verify) | 17 | 2 | 6 | 21 | 42 | 5 | 2 |  |  | 1 | 4 | 26 |  | 62 | 12 | [svg](../results/profiles/svg/ps/py-asyncmy/T1-tls-verify-default.svg) |
 | py-mariadb (tls-verify) | 17 | 1 | 6 | 2 | 60 | 4 | 3 |  |  | 2 | 5 | 80 |  | 2 | 19 | [svg](../results/profiles/svg/ps/py-mariadb/T1-tls-verify-default.svg) |
 | py-mysql-connector-c (tls-verify) | 20 | 2 | 6 | 6 | 53 | 5 | 4 |  |  |  | 5 | 83 |  | 1 | 16 | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T1-tls-verify-default.svg) |
 | py-mysql-connector-pure (tls-verify) | 17 | 2 | 13 | 2 | 63 | 1 | 1 |  |  |  | 1 | 94 |  | 4 | 2 | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T1-tls-verify-default.svg) |
 | py-mysqlclient (tls-verify) | 20 | 1 | 5 | 3 | 57 | 5 | 4 |  |  |  | 5 | 83 |  | 1 | 16 | [svg](../results/profiles/svg/ps/py-mysqlclient/T1-tls-verify-default.svg) |
+| py-mysqlx (tls-verify) | 23 | 2 | 13 | 6 | 53 | 1 | 1 |  |  |  | 2 | 96 |  |  | 4 | [svg](../results/profiles/svg/ps/py-mysqlx/T1-tls-verify-default.svg) |
 | py-pymysql (tls-verify) | 16 | 1 | 6 | 12 | 52 | 4 | 4 |  |  |  | 5 | 83 |  | 2 | 15 | [svg](../results/profiles/svg/ps/py-pymysql/T1-tls-verify-default.svg) |
 | rb-mysql2 (tls-verify) | 20 | 1 | 7 | 1 | 58 | 4 | 4 |  |  |  | 4 | 82 |  | 1 | 17 | [svg](../results/profiles/svg/ps/rb-mysql2/T1-tls-verify-default.svg) |
 | rb-trilogy (tls-verify) | 17 | 2 | 11 | 1 | 47 | 5 | 6 |  | 1 | 1 | 10 | 86 |  | 1 | 14 | [svg](../results/profiles/svg/ps/rb-trilogy/T1-tls-verify-default.svg) |
 | rust-mysql (tls-verify) | 21 | 3 | 6 |  | 47 | 7 | 9 |  |  |  | 6 | 52 |  |  | 47 | [svg](../results/profiles/svg/ps/rust-mysql/T1-tls-verify-default.svg) |
+| rust-mysql-async (tls-verify) | 23 | 2 | 8 |  | 43 | 8 | 5 |  |  | 5 | 6 | 50 |  | 4 | 46 | [svg](../results/profiles/svg/ps/rust-mysql-async/T1-tls-verify-default.svg) |
 | rust-sqlx (tls-verify) | 14 | 3 | 2 |  | 58 | 8 | 5 |  |  | 5 | 5 | 48 |  | 5 | 47 | [svg](../results/profiles/svg/ps/rust-sqlx/T1-tls-verify-default.svg) |
 | java-hibernate (tls-verify) | 70 |  |  |  | 26 | 1 | 1 |  |  |  | 1 | 95 |  |  | 5 | [svg](../results/profiles/svg/ps/java-hibernate/T1-tls-verify-default.svg) |
 | py-django-orm (tls-verify) | 20 | 1 | 6 | 7 | 52 | 5 | 4 |  |  |  | 5 | 80 | 5 |  | 15 | [svg](../results/profiles/svg/ps/py-django-orm/T1-tls-verify-default.svg) |
@@ -70,18 +81,28 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (literal) | 28 |  | 3 |  |  | 38 | 6 |  |  | 21 | 4 | 63 |  | 8 | 29 | [svg](../results/profiles/svg/ps/go-sql-driver/T2-literal-default.svg) |
 | java-connector-j (literal) | 42 |  |  |  |  | 33 | 18 |  |  |  | 7 | 97 |  |  | 2 | [svg](../results/profiles/svg/ps/java-connector-j/T2-literal-default.svg) |
 | java-mariadb-j (literal) | 14 |  |  |  |  | 54 | 9 |  |  | 17 | 5 | 98 |  |  | 1 | [svg](../results/profiles/svg/ps/java-mariadb-j/T2-literal-default.svg) |
+| java-r2dbc-mariadb (literal) | 38 |  | 2 |  |  | 24 | 2 |  |  | 25 | 9 | 7 |  |  | 93 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T2-literal-default.svg) |
+| java-r2dbc-mysql (literal) | 38 |  |  |  |  | 24 | 2 |  |  | 25 | 10 | 43 |  |  | 57 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T2-literal-default.svg) |
 | node-mariadb (literal) | 11 |  | 5 | 30 |  | 33 | 4 |  |  | 14 | 2 | 54 |  | 2 | 44 | [svg](../results/profiles/svg/ps/node-mariadb/T2-literal-default.svg) |
 | node-mysql2 (literal) | 12 |  | 5 | 40 |  | 27 | 3 |  |  | 11 | 2 | 42 |  | 22 | 35 | [svg](../results/profiles/svg/ps/node-mysql2/T2-literal-default.svg) |
+| odbc-mariadb (literal) | 34 | 4 | 8 |  |  | 34 | 4 |  |  | 12 | 3 | 94 |  | 1 | 5 | [svg](../results/profiles/svg/ps/odbc-mariadb/T2-literal-default.svg) |
+| odbc-mysql (literal) | 48 | 3 | 6 |  |  | 29 | 12 |  |  |  | 2 | 89 |  | 1 | 10 | [svg](../results/profiles/svg/ps/odbc-mysql/T2-literal-default.svg) |
+| perl-dbd-mariadb (literal) | 47 | 2 | 4 |  |  | 29 | 4 |  |  | 10 | 4 | 60 |  |  | 40 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T2-literal-default.svg) |
+| perl-dbd-mysql (literal) | 49 | 2 | 5 |  |  | 29 | 12 |  |  |  | 3 | 60 |  |  | 40 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T2-literal-default.svg) |
 | php-mysqli (literal) | 15 | 4 | 2 | 6 |  | 46 | 5 |  |  | 18 | 4 | 96 |  |  | 4 | [svg](../results/profiles/svg/ps/php-mysqli/T2-literal-default.svg) |
 | php-pdo-mysql (literal) | 15 | 3 | 2 | 6 |  | 46 | 5 |  |  | 18 | 4 | 94 |  |  | 6 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T2-literal-default.svg) |
+| py-aiomysql (literal) | 10 |  | 8 | 60 |  | 7 | 1 | 3 | 7 | 3 | 1 | 70 |  | 30 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T2-literal-default.svg) |
+| py-asyncmy (literal) | 19 | 0 | 8 | 41 |  | 19 | 3 |  |  | 8 | 2 | 59 |  | 39 | 2 | [svg](../results/profiles/svg/ps/py-asyncmy/T2-literal-default.svg) |
 | py-mariadb (literal) | 15 | 1 | 4 | 22 |  | 36 | 5 |  |  | 12 | 4 | 96 |  | 4 | 1 | [svg](../results/profiles/svg/ps/py-mariadb/T2-literal-default.svg) |
 | py-mysql-connector-c (literal) | 16 | 2 | 7 | 48 |  | 18 | 8 |  |  |  | 2 | 98 |  | 2 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T2-literal-default.svg) |
 | py-mysql-connector-pure (literal) | 12 | 0 | 7 | 60 |  | 8 | 8 |  |  |  | 4 | 98 |  | 1 | 1 | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T2-literal-default.svg) |
 | py-mysqlclient (literal) | 22 | 2 | 4 | 23 |  | 33 | 14 |  |  |  | 3 | 96 |  | 4 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T2-literal-default.svg) |
+| py-mysqlx (literal) | 38 | 0 | 8 | 43 |  | 6 | 4 |  |  |  | 1 | 97 |  | 1 | 2 | [svg](../results/profiles/svg/ps/py-mysqlx/T2-literal-default.svg) |
 | py-pymysql (literal) | 10 | 0 | 5 | 60 |  | 17 | 6 |  |  |  | 1 | 98 |  | 2 |  | [svg](../results/profiles/svg/ps/py-pymysql/T2-literal-default.svg) |
 | rb-mysql2 (literal) | 25 | 1 | 16 | 11 |  | 30 | 3 |  |  | 11 | 2 | 92 |  | 7 | 2 | [svg](../results/profiles/svg/ps/rb-mysql2/T2-literal-default.svg) |
 | rb-trilogy (literal) | 20 | 0 | 3 | 9 |  | 42 | 7 |  |  | 15 | 4 | 95 |  | 2 | 2 | [svg](../results/profiles/svg/ps/rb-trilogy/T2-literal-default.svg) |
 | rust-mysql (literal) | 18 | 2 | 3 |  |  | 52 | 21 |  |  |  | 4 | 98 |  | 1 | 1 | [svg](../results/profiles/svg/ps/rust-mysql/T2-literal-default.svg) |
+| rust-mysql-async (literal) | 32 | 2 | 1 |  |  | 43 | 4 |  |  | 14 | 3 | 74 |  | 25 | 1 | [svg](../results/profiles/svg/ps/rust-mysql-async/T2-literal-default.svg) |
 | rust-sqlx (literal) | 35 | 1 | 1 |  |  | 41 | 5 |  |  | 13 | 4 | 76 |  | 23 | 1 | [svg](../results/profiles/svg/ps/rust-sqlx/T2-literal-default.svg) |
 | dotnet-dapper (param) | 40 |  |  | 1 |  | 37 | 4 |  |  | 15 | 3 | 69 | 6 | 24 | 1 | [svg](../results/profiles/svg/ps/dotnet-dapper/T2-param-default.svg) |
 | dotnet-efcore (param) | 67 | 0 |  | 2 |  | 19 | 2 |  |  | 7 | 2 | 37 | 41 | 22 |  | [svg](../results/profiles/svg/ps/dotnet-efcore/T2-param-default.svg) |
@@ -117,18 +138,28 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-mysql (text-buffered) | 74 | 22 |  |  |  |  | 1 |  |  | 2 | 1 | 95 |  | 3 | 2 | [svg](../results/profiles/svg/ps/go-mysql/T3-text-buffered-default.svg) |
 | java-connector-j (text-buffered) | 90 |  | 8 | 1 |  |  | 1 |  |  |  |  | 72 |  | 18 | 11 | [svg](../results/profiles/svg/ps/java-connector-j/T3-text-buffered-default.svg) |
 | java-mariadb-j (text-buffered) | 57 | 1 | 30 | 0 |  |  | 2 | 6 | 1 | 2 | 1 | 36 |  | 20 | 44 | [svg](../results/profiles/svg/ps/java-mariadb-j/T3-text-buffered-default.svg) |
+| java-r2dbc-mariadb (text-buffered) | 91 |  | 6 |  |  |  |  | 1 |  |  |  | 32 |  |  | 68 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T3-text-buffered-default.svg) |
+| java-r2dbc-mysql (text-buffered) | 90 |  | 7 |  |  |  |  | 1 |  |  |  | 62 |  |  | 38 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T3-text-buffered-default.svg) |
 | node-mariadb (text-buffered) | 22 | 1 | 44 | 25 |  |  | 1 | 4 | 1 | 1 | 1 | 44 |  | 2 | 54 | [svg](../results/profiles/svg/ps/node-mariadb/T3-text-buffered-default.svg) |
 | node-mysql2 (text-buffered) | 26 | 1 | 41 | 26 |  |  | 1 | 3 | 1 | 1 | 0 | 44 |  | 9 | 47 | [svg](../results/profiles/svg/ps/node-mysql2/T3-text-buffered-default.svg) |
+| odbc-mariadb (text-buffered) | 84 | 8 |  |  |  |  | 2 | 4 | 1 |  |  | 98 |  |  | 2 | [svg](../results/profiles/svg/ps/odbc-mariadb/T3-text-buffered-default.svg) |
+| odbc-mysql (text-buffered) | 89 | 6 |  |  |  |  | 2 | 3 | 1 |  |  | 99 |  |  | 1 | [svg](../results/profiles/svg/ps/odbc-mysql/T3-text-buffered-default.svg) |
+| perl-dbd-mariadb (text-buffered) | 88 | 5 |  | 1 |  |  | 1 | 4 | 1 |  |  | 37 |  |  | 63 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T3-text-buffered-default.svg) |
+| perl-dbd-mysql (text-buffered) | 90 | 5 |  | 0 |  |  | 1 | 3 |  |  |  | 38 |  |  | 62 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T3-text-buffered-default.svg) |
 | php-mysqli (text-buffered) | 34 | 1 | 12 | 46 |  |  | 1 | 4 | 1 |  |  | 48 |  |  | 52 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-buffered-default.svg) |
 | php-pdo-mysql (text-buffered) | 41 | 1 | 6 | 45 |  |  | 1 | 4 | 1 |  |  | 40 |  |  | 60 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-buffered-default.svg) |
+| py-aiomysql (text-buffered) | 12 | 0 | 12 | 75 |  |  |  | 0 |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T3-text-buffered-default.svg) |
+| py-asyncmy (text-buffered) | 17 |  | 18 | 52 |  |  |  | 10 | 2 |  |  | 84 |  | 16 |  | [svg](../results/profiles/svg/ps/py-asyncmy/T3-text-buffered-default.svg) |
 | py-mariadb (text-buffered) | 27 | 3 | 5 | 60 |  |  | 0 | 3 | 1 |  |  | 76 |  | 23 | 1 | [svg](../results/profiles/svg/ps/py-mariadb/T3-text-buffered-default.svg) |
 | py-mysql-connector-c (text-buffered) | 21 | 1 | 9 | 66 |  |  |  | 2 | 0 |  |  | 90 |  | 10 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T3-text-buffered-default.svg) |
 | py-mysql-connector-pure (text-buffered) | 11 |  | 11 | 59 |  |  | 11 | 1 |  |  | 6 | 97 |  | 2 | 2 | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T3-text-buffered-default.svg) |
 | py-mysqlclient (text-buffered) | 20 | 4 | 8 | 57 |  |  | 1 | 8 | 2 |  |  | 86 |  | 14 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T3-text-buffered-default.svg) |
+| py-mysqlx (text-buffered) | 24 |  | 8 | 60 |  |  | 6 | 1 |  |  | 1 | 98 |  | 1 | 1 | [svg](../results/profiles/svg/ps/py-mysqlx/T3-text-buffered-default.svg) |
 | py-pymysql (text-buffered) | 11 | 0 | 8 | 80 |  |  |  | 1 |  |  |  | 97 |  | 3 |  | [svg](../results/profiles/svg/ps/py-pymysql/T3-text-buffered-default.svg) |
 | rb-mysql2 (text-buffered) | 62 | 3 | 12 | 20 |  |  | 1 | 0 | 1 |  |  | 91 |  | 9 |  | [svg](../results/profiles/svg/ps/rb-mysql2/T3-text-buffered-default.svg) |
 | rb-trilogy (text-buffered) | 59 | 2 | 21 | 15 |  |  | 1 | 2 |  |  |  | 54 |  | 19 | 27 | [svg](../results/profiles/svg/ps/rb-trilogy/T3-text-buffered-default.svg) |
 | rust-mysql (text-buffered) | 93 | 2 | 5 |  |  |  | 0 |  |  |  |  | 100 |  |  |  | [svg](../results/profiles/svg/ps/rust-mysql/T3-text-buffered-default.svg) |
+| rust-mysql-async (text-buffered) | 98 |  | 1 |  |  |  |  |  |  |  |  | 100 |  |  |  | [svg](../results/profiles/svg/ps/rust-mysql-async/T3-text-buffered-default.svg) |
 | rust-sqlx (text-buffered) | 94 |  | 1 |  |  |  | 0 | 4 | 1 |  |  | 100 |  |  |  | [svg](../results/profiles/svg/ps/rust-sqlx/T3-text-buffered-default.svg) |
 | dotnet-dapper (text-buffered) | 94 |  |  | 3 |  |  | 1 | 1 |  |  |  | 68 | 28 | 2 | 2 | [svg](../results/profiles/svg/ps/dotnet-dapper/T3-text-buffered-default.svg) |
 | dotnet-efcore (text-buffered) | 95 | 1 |  | 1 |  |  |  | 2 | 1 |  |  | 11 | 63 | 15 | 11 | [svg](../results/profiles/svg/ps/dotnet-efcore/T3-text-buffered-default.svg) |
@@ -167,17 +198,27 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (text-streamed) | 83 | 1 | 14 |  |  |  | 1 |  |  |  |  | 30 |  | 70 |  | [svg](../results/profiles/svg/ps/go-sql-driver/T3-text-streamed-default.svg) |
 | java-connector-j (text-streamed) | 98 |  |  | 1 |  |  | 1 |  |  |  |  | 63 |  | 34 | 3 | [svg](../results/profiles/svg/ps/java-connector-j/T3-text-streamed-default.svg) |
 | java-mariadb-j (text-streamed) | 92 |  |  |  |  |  | 4 |  |  | 2 | 1 | 57 |  | 40 | 3 | [svg](../results/profiles/svg/ps/java-mariadb-j/T3-text-streamed-default.svg) |
+| java-r2dbc-mariadb (text-streamed) | 99 |  |  |  |  |  |  |  |  |  |  | 37 |  |  | 63 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T3-text-streamed-default.svg) |
+| java-r2dbc-mysql (text-streamed) | 99 |  |  |  |  |  |  |  |  |  |  | 63 |  |  | 37 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T3-text-streamed-default.svg) |
 | node-mariadb (text-streamed) | 49 |  | 1 | 48 |  |  | 1 |  |  |  |  | 37 |  | 39 | 24 | [svg](../results/profiles/svg/ps/node-mariadb/T3-text-streamed-default.svg) |
 | node-mysql2 (text-streamed) | 54 |  | 1 | 44 |  |  | 1 |  |  |  | 0 | 62 |  | 27 | 12 | [svg](../results/profiles/svg/ps/node-mysql2/T3-text-streamed-default.svg) |
+| odbc-mariadb (text-streamed) | 95 | 4 |  |  |  |  |  |  |  |  |  | 96 |  | 1 | 2 | [svg](../results/profiles/svg/ps/odbc-mariadb/T3-text-streamed-default.svg) |
+| odbc-mysql (text-streamed) | 98 | 1 |  |  |  |  | 1 |  |  |  |  | 99 |  |  | 1 | [svg](../results/profiles/svg/ps/odbc-mysql/T3-text-streamed-default.svg) |
+| perl-dbd-mariadb (text-streamed) | 96 | 2 |  | 1 |  |  | 0 |  |  |  | 0 | 30 |  |  | 70 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T3-text-streamed-default.svg) |
+| perl-dbd-mysql (text-streamed) | 96 | 2 |  | 1 |  |  | 0 |  |  |  |  | 33 |  |  | 67 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T3-text-streamed-default.svg) |
 | php-mysqli (text-streamed) | 37 | 1 | 11 | 50 |  |  |  |  |  |  |  | 44 |  |  | 56 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-streamed-default.svg) |
 | php-pdo-mysql (text-streamed) | 42 | 1 | 7 | 49 |  |  |  |  |  |  |  | 38 |  |  | 62 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-streamed-default.svg) |
+| py-aiomysql (text-streamed) | 11 | 0 | 13 | 75 |  |  |  |  |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T3-text-streamed-default.svg) |
+| py-asyncmy (text-streamed) | 24 | 1 | 26 | 47 |  |  | 1 |  |  |  |  | 42 |  | 57 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T3-text-streamed-default.svg) |
 | py-mariadb (text-streamed) | 13 | 1 | 3 | 83 |  |  |  |  |  |  |  | 89 |  | 9 | 2 | [svg](../results/profiles/svg/ps/py-mariadb/T3-text-streamed-default.svg) |
 | py-mysql-connector-c (text-streamed) | 16 | 0 | 8 | 75 |  |  |  |  |  |  |  | 93 |  | 7 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T3-text-streamed-default.svg) |
 | py-mysql-connector-pure (text-streamed) | 14 | 0 | 9 | 64 |  |  | 8 |  |  |  | 4 | 97 |  | 2 | 1 | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T3-text-streamed-default.svg) |
 | py-mysqlclient (text-streamed) | 32 |  | 6 | 61 |  |  |  |  |  |  |  | 87 |  | 12 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T3-text-streamed-default.svg) |
+| py-mysqlx (text-streamed) | 24 |  | 8 | 60 |  |  | 7 |  |  |  | 2 | 95 |  | 4 | 1 | [svg](../results/profiles/svg/ps/py-mysqlx/T3-text-streamed-default.svg) |
 | py-pymysql (text-streamed) | 11 |  | 8 | 80 |  |  |  |  |  |  |  | 96 |  | 4 |  | [svg](../results/profiles/svg/ps/py-pymysql/T3-text-streamed-default.svg) |
 | rb-mysql2 (text-streamed) | 72 | 1 | 7 | 19 |  |  | 1 |  |  |  |  | 87 |  | 12 |  | [svg](../results/profiles/svg/ps/rb-mysql2/T3-text-streamed-default.svg) |
 | rust-mysql (text-streamed) | 89 | 1 | 9 |  |  |  |  |  |  |  |  | 97 |  | 3 |  | [svg](../results/profiles/svg/ps/rust-mysql/T3-text-streamed-default.svg) |
+| rust-mysql-async (text-streamed) | 93 |  | 6 |  |  |  |  |  |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/rust-mysql-async/T3-text-streamed-default.svg) |
 | rust-sqlx (text-streamed) | 99 |  |  |  |  |  |  |  |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/rust-sqlx/T3-text-streamed-default.svg) |
 | dotnet-dapper (text-streamed) | 96 |  |  | 4 |  |  | 1 |  |  |  |  | 73 | 21 | 6 |  | [svg](../results/profiles/svg/ps/dotnet-dapper/T3-text-streamed-default.svg) |
 | dotnet-efcore (text-streamed) | 95 | 1 |  | 1 |  |  |  | 2 | 1 |  | 0 | 12 | 66 | 12 | 10 | [svg](../results/profiles/svg/ps/dotnet-efcore/T3-text-streamed-default.svg) |
@@ -214,18 +255,28 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (mix-text) | 71 | 2 | 22 |  |  |  | 4 |  |  |  |  | 54 |  | 45 | 0 | [svg](../results/profiles/svg/ps/go-sql-driver/T4-mix-text-default.svg) |
 | java-connector-j (mix-text) | 69 | 1 | 17 | 5 |  |  | 2 | 4 | 0 |  | 1 | 54 |  | 2 | 44 | [svg](../results/profiles/svg/ps/java-connector-j/T4-mix-text-default.svg) |
 | java-mariadb-j (mix-text) | 80 | 1 | 2 |  |  |  | 4 | 10 |  | 3 | 1 | 33 |  | 40 | 27 | [svg](../results/profiles/svg/ps/java-mariadb-j/T4-mix-text-default.svg) |
+| java-r2dbc-mariadb (mix-text) | 92 | 1 | 2 | 1 |  |  | 2 |  |  |  | 0 | 65 |  |  | 35 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T4-mix-text-default.svg) |
+| java-r2dbc-mysql (mix-text) | 95 |  | 1 | 0 |  |  | 2 |  |  |  | 1 | 61 |  |  | 39 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T4-mix-text-default.svg) |
 | node-mariadb (mix-text) | 13 | 2 | 20 | 62 |  |  | 1 |  |  |  | 1 | 54 |  | 7 | 39 | [svg](../results/profiles/svg/ps/node-mariadb/T4-mix-text-default.svg) |
 | node-mysql2 (mix-text) | 29 | 0 | 25 | 42 |  |  | 1 | 1 |  |  | 1 | 51 |  | 12 | 38 | [svg](../results/profiles/svg/ps/node-mysql2/T4-mix-text-default.svg) |
+| odbc-mariadb (mix-text) | 83 | 4 | 0 |  |  |  | 4 | 5 | 1 | 1 | 1 | 96 |  | 1 | 3 | [svg](../results/profiles/svg/ps/odbc-mariadb/T4-mix-text-default.svg) |
+| odbc-mysql (mix-text) | 82 | 6 |  |  |  |  | 4 | 6 | 1 |  |  | 95 |  | 1 | 4 | [svg](../results/profiles/svg/ps/odbc-mysql/T4-mix-text-default.svg) |
+| perl-dbd-mariadb (mix-text) | 96 | 2 |  |  |  |  | 2 |  |  | 1 |  | 21 |  |  | 79 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T4-mix-text-default.svg) |
+| perl-dbd-mysql (mix-text) | 94 | 4 |  |  |  |  | 2 |  |  |  |  | 20 |  |  | 80 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T4-mix-text-default.svg) |
 | php-mysqli (mix-text) | 19 | 3 | 13 | 52 |  |  | 6 | 4 | 1 | 2 | 1 | 46 |  |  | 54 | [svg](../results/profiles/svg/ps/php-mysqli/T4-mix-text-default.svg) |
 | php-pdo-mysql (mix-text) | 28 | 1 | 7 | 55 |  |  | 3 | 3 | 0 | 2 |  | 32 |  |  | 68 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T4-mix-text-default.svg) |
+| py-aiomysql (mix-text) | 14 | 1 | 10 | 73 |  |  |  | 1 |  |  |  | 93 |  | 7 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T4-mix-text-default.svg) |
+| py-asyncmy (mix-text) | 25 | 1 | 16 | 48 |  |  | 1 | 7 | 2 |  |  | 59 |  | 41 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T4-mix-text-default.svg) |
 | py-mariadb (mix-text) | 61 | 2 | 7 | 26 |  |  | 2 | 1 |  | 1 |  | 72 |  | 26 | 2 | [svg](../results/profiles/svg/ps/py-mariadb/T4-mix-text-default.svg) |
 | py-mysql-connector-c (mix-text) | 37 |  | 9 | 50 |  |  | 1 | 2 | 1 |  |  | 80 |  | 20 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T4-mix-text-default.svg) |
 | py-mysql-connector-pure (mix-text) | 14 | 1 | 10 | 68 |  |  | 1 | 3 | 1 |  | 1 | 92 |  | 8 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T4-mix-text-default.svg) |
 | py-mysqlclient (mix-text) | 22 | 2 | 12 | 57 |  |  | 2 | 4 | 1 |  |  | 82 |  | 18 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T4-mix-text-default.svg) |
+| py-mysqlx (mix-text) | 15 | 1 | 8 | 75 |  |  | 0 | 1 |  |  |  | 94 |  | 6 | 1 | [svg](../results/profiles/svg/ps/py-mysqlx/T4-mix-text-default.svg) |
 | py-pymysql (mix-text) | 14 | 1 | 11 | 72 |  |  |  | 1 |  |  |  | 93 |  | 7 |  | [svg](../results/profiles/svg/ps/py-pymysql/T4-mix-text-default.svg) |
 | rb-mysql2 (mix-text) | 61 | 2 | 12 | 24 |  |  | 1 |  |  |  |  | 83 |  | 17 |  | [svg](../results/profiles/svg/ps/rb-mysql2/T4-mix-text-default.svg) |
 | rb-trilogy (mix-text) | 52 | 1 | 22 | 24 |  |  | 1 |  |  |  |  | 42 |  | 22 | 36 | [svg](../results/profiles/svg/ps/rb-trilogy/T4-mix-text-default.svg) |
 | rust-mysql (mix-text) | 61 | 5 | 30 |  |  |  | 4 |  |  |  |  | 88 |  | 12 |  | [svg](../results/profiles/svg/ps/rust-mysql/T4-mix-text-default.svg) |
+| rust-mysql-async (mix-text) | 60 | 6 | 29 |  |  |  | 3 |  |  | 2 | 1 | 86 |  | 14 |  | [svg](../results/profiles/svg/ps/rust-mysql-async/T4-mix-text-default.svg) |
 | rust-sqlx (mix-text) | 92 | 0 | 2 |  |  |  | 4 |  |  | 1 | 0 | 96 |  | 4 |  | [svg](../results/profiles/svg/ps/rust-sqlx/T4-mix-text-default.svg) |
 | dotnet-dapper (mix-text) | 91 | 1 |  | 6 |  |  |  | 1 |  |  | 0 | 79 | 1 | 14 | 6 | [svg](../results/profiles/svg/ps/dotnet-dapper/T4-mix-text-default.svg) |
 | dotnet-efcore (mix-text) | 91 |  |  | 6 |  |  | 0 | 1 | 1 |  |  | 38 | 33 | 13 | 16 | [svg](../results/profiles/svg/ps/dotnet-efcore/T4-mix-text-default.svg) |
@@ -264,18 +315,28 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (10k-doc) | 47 | 2 | 11 |  |  |  | 13 |  |  | 23 | 3 | 27 |  | 15 | 58 | [svg](../results/profiles/svg/ps/go-sql-driver/T5-10k-doc-default.svg) |
 | java-connector-j (10k-doc) | 50 | 3 | 4 | 2 |  |  | 24 | 10 | 1 |  | 6 | 67 |  | 4 | 29 | [svg](../results/profiles/svg/ps/java-connector-j/T5-10k-doc-default.svg) |
 | java-mariadb-j (10k-doc) | 34 | 1 | 3 | 1 |  |  | 21 | 23 |  | 14 | 3 | 63 |  | 24 | 14 | [svg](../results/profiles/svg/ps/java-mariadb-j/T5-10k-doc-default.svg) |
+| java-r2dbc-mariadb (10k-doc) | 61 |  | 2 | 1 |  |  | 19 |  |  | 14 | 2 | 33 |  |  | 67 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T5-10k-doc-default.svg) |
+| java-r2dbc-mysql (10k-doc) | 69 |  | 1 | 2 |  |  | 14 |  |  | 11 | 2 | 28 |  |  | 72 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T5-10k-doc-default.svg) |
 | node-mariadb (10k-doc) | 15 | 15 | 10 | 33 |  |  | 13 | 0 |  | 11 | 2 | 24 |  | 9 | 67 | [svg](../results/profiles/svg/ps/node-mariadb/T5-10k-doc-default.svg) |
 | node-mysql2 (10k-doc) | 15 | 15 | 9 | 33 |  |  | 13 | 1 |  | 12 | 2 | 26 |  | 9 | 65 | [svg](../results/profiles/svg/ps/node-mysql2/T5-10k-doc-default.svg) |
+| odbc-mariadb (10k-doc) | 17 | 10 |  |  |  |  | 12 | 35 | 5 | 16 | 5 | 96 |  | 2 | 2 | [svg](../results/profiles/svg/ps/odbc-mariadb/T5-10k-doc-default.svg) |
+| odbc-mysql (10k-doc) | 17 | 11 |  |  |  |  | 34 | 30 | 5 |  | 3 | 93 |  | 4 | 3 | [svg](../results/profiles/svg/ps/odbc-mysql/T5-10k-doc-default.svg) |
+| perl-dbd-mariadb (10k-doc) | 76 | 4 |  |  |  |  | 3 | 9 | 2 | 4 | 1 | 25 |  |  | 75 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T5-10k-doc-default.svg) |
+| perl-dbd-mysql (10k-doc) | 75 | 4 |  |  |  |  | 6 | 10 | 2 |  | 1 | 24 |  |  | 76 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T5-10k-doc-default.svg) |
 | php-mysqli (10k-doc) | 5 | 4 | 2 | 39 |  |  | 12 | 22 | 4 | 10 | 2 | 60 |  |  | 40 | [svg](../results/profiles/svg/ps/php-mysqli/T5-10k-doc-default.svg) |
 | php-pdo-mysql (10k-doc) | 6 | 4 | 3 | 39 |  |  | 12 | 19 | 4 | 10 | 3 | 58 |  |  | 42 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T5-10k-doc-default.svg) |
+| py-aiomysql (10k-doc) | 14 | 5 | 8 | 57 |  |  | 7 |  | 0 | 6 | 2 | 40 |  | 60 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T5-10k-doc-default.svg) |
+| py-asyncmy (10k-doc) | 18 | 4 | 7 | 50 |  |  | 11 |  |  | 8 | 2 | 31 |  | 68 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T5-10k-doc-default.svg) |
 | py-mariadb (10k-doc) | 16 | 12 | 2 | 14 |  |  | 10 | 20 | 6 | 16 | 5 | 78 |  | 22 | 1 | [svg](../results/profiles/svg/ps/py-mariadb/T5-10k-doc-default.svg) |
 | py-mysql-connector-c (10k-doc) | 17 | 4 | 3 | 42 |  |  | 15 | 14 | 3 |  | 2 | 71 |  | 29 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T5-10k-doc-default.svg) |
 | py-mysql-connector-pure (10k-doc) | 16 | 6 | 8 | 54 |  |  | 12 | 2 | 0 |  | 3 | 83 |  | 17 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T5-10k-doc-default.svg) |
 | py-mysqlclient (10k-doc) | 20 | 9 | 2 | 27 |  |  | 17 | 16 | 5 |  | 4 | 65 |  | 35 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T5-10k-doc-default.svg) |
+| py-mysqlx (10k-doc) | 18 | 7 | 7 | 41 |  |  | 25 |  |  |  | 2 | 91 |  | 7 | 2 | [svg](../results/profiles/svg/ps/py-mysqlx/T5-10k-doc-default.svg) |
 | py-pymysql (10k-doc) | 17 | 6 | 6 | 48 |  |  | 22 |  |  |  | 1 | 76 |  | 24 |  | [svg](../results/profiles/svg/ps/py-pymysql/T5-10k-doc-default.svg) |
 | rb-mysql2 (10k-doc) | 35 | 7 | 10 | 30 |  |  | 16 |  |  |  | 1 | 36 |  | 64 |  | [svg](../results/profiles/svg/ps/rb-mysql2/T5-10k-doc-default.svg) |
 | rb-trilogy (10k-doc) | 49 | 6 | 6 | 18 |  |  | 10 |  |  | 10 | 2 | 37 |  | 63 |  | [svg](../results/profiles/svg/ps/rb-trilogy/T5-10k-doc-default.svg) |
 | rust-mysql (10k-doc) | 12 | 8 | 2 |  |  |  | 28 | 41 | 7 |  | 2 | 90 |  | 10 |  | [svg](../results/profiles/svg/ps/rust-mysql/T5-10k-doc-default.svg) |
+| rust-mysql-async (10k-doc) | 23 | 9 | 2 |  |  |  | 12 | 33 | 5 | 13 | 3 | 72 |  | 28 |  | [svg](../results/profiles/svg/ps/rust-mysql-async/T5-10k-doc-default.svg) |
 | rust-sqlx (10k-doc) | 23 | 6 | 2 |  |  |  | 12 | 34 | 5 | 15 | 3 | 76 |  | 23 | 1 | [svg](../results/profiles/svg/ps/rust-sqlx/T5-10k-doc-default.svg) |
 | dotnet-dapper (10k-doc) | 46 | 7 |  |  |  |  | 9 | 17 | 7 | 11 | 3 | 7 | 7 | 77 | 10 | [svg](../results/profiles/svg/ps/dotnet-dapper/T5-10k-doc-default.svg) |
 | dotnet-efcore (10k-doc) | 56 | 5 |  | 3 |  |  | 6 | 14 | 7 | 6 | 2 | 66 | 4 | 16 | 15 | [svg](../results/profiles/svg/ps/dotnet-efcore/T5-10k-doc-default.svg) |
@@ -313,17 +374,27 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | go-sql-driver (multiparam) | 67 | 2 | 22 |  |  | 2 | 2 |  |  | 4 | 1 | 50 |  | 30 | 20 | [svg](../results/profiles/svg/ps/go-sql-driver/T6-multiparam-default.svg) |
 | java-connector-j (multiparam) | 94 |  | 2 |  |  | 2 | 1 |  |  |  | 1 | 90 |  |  | 9 | [svg](../results/profiles/svg/ps/java-connector-j/T6-multiparam-default.svg) |
 | java-mariadb-j (multiparam) | 93 |  | 1 |  |  | 4 |  |  |  | 1 |  | 72 |  | 20 | 8 | [svg](../results/profiles/svg/ps/java-mariadb-j/T6-multiparam-default.svg) |
+| java-r2dbc-mariadb (multiparam) | 92 |  | 2 | 1 |  | 2 |  |  |  | 2 | 1 | 62 |  |  | 38 | [svg](../results/profiles/svg/ps/java-r2dbc-mariadb/T6-multiparam-default.svg) |
+| java-r2dbc-mysql (multiparam) | 95 |  | 1 | 1 |  | 1 |  |  |  | 1 |  | 68 |  |  | 32 | [svg](../results/profiles/svg/ps/java-r2dbc-mysql/T6-multiparam-default.svg) |
 | node-mariadb (multiparam) | 35 |  | 4 | 56 |  | 2 |  |  |  | 1 | 1 | 19 |  | 44 | 37 | [svg](../results/profiles/svg/ps/node-mariadb/T6-multiparam-default.svg) |
 | node-mysql2 (multiparam) | 29 |  | 4 | 63 |  | 2 |  | 1 |  | 1 | 0 | 21 |  | 56 | 23 | [svg](../results/profiles/svg/ps/node-mysql2/T6-multiparam-default.svg) |
+| odbc-mariadb (multiparam) | 83 | 11 |  |  |  | 4 |  |  |  | 1 | 0 | 82 |  | 18 |  | [svg](../results/profiles/svg/ps/odbc-mariadb/T6-multiparam-default.svg) |
+| odbc-mysql (multiparam) | 87 | 11 |  |  |  | 1 |  |  |  |  |  | 93 |  | 5 | 2 | [svg](../results/profiles/svg/ps/odbc-mysql/T6-multiparam-default.svg) |
+| perl-dbd-mariadb (multiparam) | 78 | 5 | 15 |  |  | 1 |  |  |  |  |  | 59 |  |  | 41 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T6-multiparam-default.svg) |
+| perl-dbd-mysql (multiparam) | 84 | 5 | 10 |  |  | 1 |  |  |  |  |  | 69 |  |  | 31 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T6-multiparam-default.svg) |
 | php-mysqli (multiparam) | 20 | 19 | 11 | 47 |  | 2 |  |  |  |  |  | 72 |  |  | 28 | [svg](../results/profiles/svg/ps/php-mysqli/T6-multiparam-default.svg) |
 | php-pdo-mysql (multiparam) | 24 | 14 | 24 | 36 |  | 1 |  |  |  |  |  | 18 |  |  | 82 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T6-multiparam-default.svg) |
+| py-aiomysql (multiparam) | 18 | 2 | 6 | 74 |  |  |  |  |  |  |  | 90 |  | 10 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T6-multiparam-default.svg) |
+| py-asyncmy (multiparam) | 40 | 2 | 8 | 49 |  | 0 |  |  |  |  |  | 83 |  | 14 | 2 | [svg](../results/profiles/svg/ps/py-asyncmy/T6-multiparam-default.svg) |
 | py-mariadb (multiparam) | 38 | 4 | 9 | 40 |  | 1 |  | 6 | 1 |  |  | 86 |  | 11 | 3 | [svg](../results/profiles/svg/ps/py-mariadb/T6-multiparam-default.svg) |
 | py-mysql-connector-c (multiparam) | 26 | 2 | 18 | 54 |  | 1 |  |  |  |  |  | 88 |  | 12 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-c/T6-multiparam-default.svg) |
 | py-mysql-connector-pure (multiparam) | 18 | 1 | 9 | 71 |  |  |  |  |  |  |  | 96 |  | 4 |  | [svg](../results/profiles/svg/ps/py-mysql-connector-pure/T6-multiparam-default.svg) |
 | py-mysqlclient (multiparam) | 25 | 1 | 7 | 66 |  |  |  |  |  |  |  | 92 |  | 8 |  | [svg](../results/profiles/svg/ps/py-mysqlclient/T6-multiparam-default.svg) |
+| py-mysqlx (batch) | 71 |  | 9 | 20 |  |  |  |  |  |  |  | 96 |  |  | 3 | [svg](../results/profiles/svg/ps/py-mysqlx/T6-batch-default.svg) |
 | py-pymysql (multiparam) | 18 | 1 | 6 | 74 |  |  |  |  |  |  |  | 92 |  | 8 |  | [svg](../results/profiles/svg/ps/py-pymysql/T6-multiparam-default.svg) |
 | rb-mysql2 (multiparam) | 28 | 11 | 45 | 14 |  | 2 | 0 |  |  |  |  | 54 |  | 26 | 20 | [svg](../results/profiles/svg/ps/rb-mysql2/T6-multiparam-default.svg) |
 | rust-mysql (multiparam) | 70 | 7 | 16 |  |  | 5 | 1 |  |  |  | 1 | 100 |  |  |  | [svg](../results/profiles/svg/ps/rust-mysql/T6-multiparam-default.svg) |
+| rust-mysql-async (multiparam) | 70 | 7 | 14 |  |  | 7 | 0 |  |  | 1 | 0 | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/rust-mysql-async/T6-multiparam-default.svg) |
 | rust-sqlx (multiparam) | 78 | 10 | 7 |  |  | 3 | 0 |  |  | 1 |  | 69 |  | 31 |  | [svg](../results/profiles/svg/ps/rust-sqlx/T6-multiparam-default.svg) |
 | dotnet-dapper (batch) | 34 | 1 |  | 1 |  | 40 | 5 |  |  | 16 | 3 | 73 | 2 | 25 | 0 | [svg](../results/profiles/svg/ps/dotnet-dapper/T6-batch-default.svg) |
 | dotnet-efcore (batch) | 89 | 3 |  | 2 |  | 2 | 2 |  |  | 1 | 1 | 18 | 77 | 5 |  | [svg](../results/profiles/svg/ps/dotnet-efcore/T6-batch-default.svg) |
