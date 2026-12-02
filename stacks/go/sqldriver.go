@@ -266,17 +266,25 @@ func (d *SQLDriver) T5(q string, fn func(v []byte, s string, isStr bool)) error 
 func (d *SQLDriver) T6(variant string) error {
 	switch variant {
 	case "sqltext":
-		var sb strings.Builder
+		// efficient statement building: strconv.Append* into one reused buffer (fmt.Fprintf parses the format and boxes every value)
+		buf := make([]byte, 0, 64*1024)
 		for start := 1; start <= 1000000; start += 1000 {
-			sb.Reset()
-			sb.WriteString("INSERT INTO t_bulk (id,a,b,c) VALUES ")
+			buf = append(buf[:0], "INSERT INTO t_bulk (id,a,b,c) VALUES "...)
 			for i := start; i < start+1000; i++ {
 				if i > start {
-					sb.WriteByte(',')
+					buf = append(buf, ',')
 				}
-				fmt.Fprintf(&sb, "(%d,%d,'%s',%s)", i, i*3, escapeApp(rowB(i)), strconv.FormatFloat(float64(i)*0.5, 'g', -1, 64))
+				buf = append(buf, '(')
+				buf = strconv.AppendInt(buf, int64(i), 10)
+				buf = append(buf, ',')
+				buf = strconv.AppendInt(buf, int64(i*3), 10)
+				buf = append(buf, ",'"...)
+				buf = append(buf, escapeApp(rowB(i))...)
+				buf = append(buf, "',"...)
+				buf = strconv.AppendFloat(buf, float64(i)*0.5, 'g', -1, 64)
+				buf = append(buf, ')')
 			}
-			if _, err := d.conn.ExecContext(ctx, sb.String()); err != nil {
+			if _, err := d.conn.ExecContext(ctx, string(buf)); err != nil {
 				return err
 			}
 		}

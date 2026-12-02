@@ -71,10 +71,14 @@ Tier 3: aiomysql 0.3.2 and asyncmy 0.2.18 (asyncio), mysql_async 0.37.1 (Rust), 
   [Tier 3 — async drivers, R2DBC, Perl DBI, ODBC, X Protocol](reports/tier3.md).
 - 2026-11-26: steady-state correction for JIT runtimes (warm-up could stop on a plateau of unoptimized code; 90 cells
   rerun) and for the Node.js drivers' streamed rows; see the correction section in each report.
+- 2026-11-29 → 12-02: **validation pass** — every case where a framework beat its driver, or a driver beat the library it
+  shares code with, was explained or fixed: [reports/validation.md](reports/validation.md). Fixes: longer minimum warm-up
+  for .NET/Ruby (tier-up after ~30 calls), Node.js and Java, efficient application-side code in the PHP runner and in the
+  C/C++/Go/Rust SQL-text inserts, a Ruby mysql2 runner bug; affected cells rerun.
 - `results/summary.json` (timed runs) and `results/summary-mem.json` (memory pass) aggregate `results/raw/` and `results/raw-mem/`.
 - **Profiles** (where the client CPU goes, 501 perf profiles with flame graphs): [reports/profiles.md](reports/profiles.md).
   Breakdowns in `results/profile-summary.json`, flame graphs in `results/profiles/svg/`; the raw folded stacks (1.8 GB) are in
-  `results/profiles-folded-2026-11-29.tar.zst` (`orchestrator/profile_stats.py` recomputes the stack-level figures).
+  `results/profiles-folded-2026-12-02.tar.zst` (`orchestrator/profile_stats.py` recomputes the stack-level figures).
 
 ## Updating the results page
 

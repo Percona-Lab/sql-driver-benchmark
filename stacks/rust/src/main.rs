@@ -1,6 +1,6 @@
 //! Rust runner: `mysql` crate (sync) and `sqlx` (async, tokio current-thread runtime).
 //! Same CLI/env contract as the other runners (SPEC.md section 5).
-use std::{env, fs};
+use std::{env, fs, fmt::Write as _};
 
 mod harness;
 use harness::*;
@@ -96,9 +96,16 @@ mod sync_drv {
             }
             _ => {
                 match v {
-                    "sqltext" => for st in (1..=1_000_000i64).step_by(1000) {
-                        let vals: Vec<String> = (st..st + 1000).map(|i| format!("({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5)).collect();
-                        c.query_drop(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vals.join(",")))?;
+                    "sqltext" => {   // efficient statement building: one reused String, write! per row (no per-row String + join)
+                        let mut q = String::with_capacity(64 * 1024);
+                        for st in (1..=1_000_000i64).step_by(1000) {
+                            q.clear(); q.push_str("INSERT INTO t_bulk (id,a,b,c) VALUES ");
+                            for i in st..st + 1000 {
+                                if i > st { q.push(','); }
+                                let _ = write!(q, "({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5);
+                            }
+                            c.query_drop(q.as_str())?;
+                        }
                     },
                     "multiparam" => {
                         let st = c.prep(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vec!["(?,?,?,?)"; 1000].join(",")))?;
@@ -201,9 +208,16 @@ mod sqlx_drv {
             }
             _ => {
                 match v {
-                    "sqltext" => for st in (1..=1_000_000i64).step_by(1000) {
-                        let vals: Vec<String> = (st..st + 1000).map(|i| format!("({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5)).collect();
-                        c.execute(sqlx::raw_sql(AssertSqlSafe(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vals.join(","))))).await?;
+                    "sqltext" => {   // efficient statement building: one reused String, write! per row (no per-row String + join)
+                        let mut q = String::with_capacity(64 * 1024);
+                        for st in (1..=1_000_000i64).step_by(1000) {
+                            q.clear(); q.push_str("INSERT INTO t_bulk (id,a,b,c) VALUES ");
+                            for i in st..st + 1000 {
+                                if i > st { q.push(','); }
+                                let _ = write!(q, "({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5);
+                            }
+                            c.execute(sqlx::raw_sql(AssertSqlSafe(q.clone()))).await?;
+                        }
                     },
                     "multiparam" => {
                         let sql = format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vec!["(?,?,?,?)"; 1000].join(","));
@@ -297,9 +311,16 @@ mod async_drv {
             }
             _ => {
                 match v {
-                    "sqltext" => for st in (1..=1_000_000i64).step_by(1000) {
-                        let vals: Vec<String> = (st..st + 1000).map(|i| format!("({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5)).collect();
-                        c.query_drop(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vals.join(","))).await?;
+                    "sqltext" => {   // efficient statement building: one reused String, write! per row (no per-row String + join)
+                        let mut q = String::with_capacity(64 * 1024);
+                        for st in (1..=1_000_000i64).step_by(1000) {
+                            q.clear(); q.push_str("INSERT INTO t_bulk (id,a,b,c) VALUES ");
+                            for i in st..st + 1000 {
+                                if i > st { q.push(','); }
+                                let _ = write!(q, "({i},{},'{}',{})", i * 3, esc(&row_b(i)), i as f64 * 0.5);
+                            }
+                            c.query_drop(q.as_str()).await?;
+                        }
                     },
                     "multiparam" => {
                         let st = c.prep(format!("INSERT INTO t_bulk (id,a,b,c) VALUES {}", vec!["(?,?,?,?)"; 1000].join(","))).await?;

@@ -128,6 +128,14 @@ on the native parts of the others.
   three, the process is rerun with twice the minimum warm-up (10, 20, 40). Cells from earlier runs whose reported median
   was more than 5% above the median of their last three iterations (90 of the JIT cells) were rerun this way with a
   minimum warm-up of 10 (`run.py --min-warmup 10`); each result records `min_warmup`.
+  **Minimum warm-up per runtime (validation, 2026-11-29 → 12-02).** A plateau can also be flat from the first iteration,
+  which no check on the measured iterations can see: .NET tiered compilation and Ruby YJIT optimize a method only after
+  about 30 calls, and the runner's test function is called once per iteration (MySqlConnector wide rows: 245 ns/cell
+  before the 30th call, 62 after). All short-iteration JIT cells (T3, T4, T5) were therefore rerun with a minimum warm-up
+  of 40 for .NET and Ruby, 20 for Node.js and 10 for Java (whose on-stack replacement optimizes a running loop). Java T5
+  cells with 1k, 10k and mixed documents take 7–60 ms per iteration, and background JIT-compiler and GC threads add
+  2–4× spikes to single iterations; they were rerun with a minimum warm-up of 40 and 15 measured iterations per process
+  (`run.py --iters 15`).
   Introduced 2026-11-19 after the first Java run showed 26–45% spread within a process with a fixed 5-iteration
   warm-up; Java, .NET and Node were rerun with it.
 - A cell is accepted when the coefficient of variation across the 5 processes is ≤ 3%; otherwise it is re-run once and flagged if still noisy.
@@ -176,3 +184,19 @@ profiled from a frame-pointer build of the same code. Native libraries are symbo
 PHP 8.5 dbgsym from Launchpad). `collapse_perf.py` folds stacks keeping each frame's library; `profile_report.py` classifies
 samples by kind of work (leaf frame, kernel samples by the system call or fault that entered the kernel) and by owner
 (innermost driver / framework / benchmark frame). Sampling adds overhead: profiles give shares, the timed runs give costs.
+
+## Application-side code in runners (2026-11-29)
+
+Work the runner does on behalf of the application (building SQL text, looping over rows, touching values) must be
+written the way an efficient application in that language would write it, so that it does not hide or inflate the
+driver's cost. Corrections made after the validation pass of 2026-11-29: app-built INSERT text is now built without
+printf/fmt in C (hand-written integer formatting, Ryu for doubles), C++ (std::to_chars), Go (strconv.Append*) and Rust
+(one reused String); the PHP driver runner fetches rows inline (no generator per row, no copying of PDO's FETCH_BOTH
+or mysqli's associative rows); the Node.js driver runner iterates the driver's stream directly (2026-11-26).
+
+## Validation pass (2026-11-29 → 12-02)
+
+Every cell where a framework used less client CPU than the driver it is built on, or where a driver beat a lower-level
+library it shares code with, was explained or fixed; results are in [reports/validation.md](reports/validation.md).
+Each timed result now also records `stderr_bytes`: a runner or driver that prints during the measured iterations is
+doing extra work (this found a Ruby mysql2 warning printed 200,000 times per iteration).

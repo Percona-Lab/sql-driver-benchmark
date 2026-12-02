@@ -146,8 +146,8 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | odbc-mysql (text-buffered) | 89 | 6 |  |  |  |  | 2 | 3 | 1 |  |  | 99 |  |  | 1 | [svg](../results/profiles/svg/ps/odbc-mysql/T3-text-buffered-default.svg) |
 | perl-dbd-mariadb (text-buffered) | 88 | 5 |  | 1 |  |  | 1 | 4 | 1 |  |  | 37 |  |  | 63 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T3-text-buffered-default.svg) |
 | perl-dbd-mysql (text-buffered) | 90 | 5 |  | 0 |  |  | 1 | 3 |  |  |  | 38 |  |  | 62 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T3-text-buffered-default.svg) |
-| php-mysqli (text-buffered) | 34 | 1 | 12 | 46 |  |  | 1 | 4 | 1 |  |  | 48 |  |  | 52 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-buffered-default.svg) |
-| php-pdo-mysql (text-buffered) | 41 | 1 | 6 | 45 |  |  | 1 | 4 | 1 |  |  | 40 |  |  | 60 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-buffered-default.svg) |
+| php-mysqli (text-buffered) | 46 | 2 | 11 | 33 |  |  | 1 | 5 | 1 | 1 |  | 66 |  |  | 34 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-buffered-default.svg) |
+| php-pdo-mysql (text-buffered) | 56 | 1 | 4 | 30 |  |  | 1 | 6 | 1 | 1 | 1 | 55 |  |  | 45 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-buffered-default.svg) |
 | py-aiomysql (text-buffered) | 12 | 0 | 12 | 75 |  |  |  | 0 |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T3-text-buffered-default.svg) |
 | py-asyncmy (text-buffered) | 17 |  | 18 | 52 |  |  |  | 10 | 2 |  |  | 84 |  | 16 |  | [svg](../results/profiles/svg/ps/py-asyncmy/T3-text-buffered-default.svg) |
 | py-mariadb (text-buffered) | 27 | 3 | 5 | 60 |  |  | 0 | 3 | 1 |  |  | 76 |  | 23 | 1 | [svg](../results/profiles/svg/ps/py-mariadb/T3-text-buffered-default.svg) |
@@ -206,8 +206,8 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | odbc-mysql (text-streamed) | 98 | 1 |  |  |  |  | 1 |  |  |  |  | 99 |  |  | 1 | [svg](../results/profiles/svg/ps/odbc-mysql/T3-text-streamed-default.svg) |
 | perl-dbd-mariadb (text-streamed) | 96 | 2 |  | 1 |  |  | 0 |  |  |  | 0 | 30 |  |  | 70 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T3-text-streamed-default.svg) |
 | perl-dbd-mysql (text-streamed) | 96 | 2 |  | 1 |  |  | 0 |  |  |  |  | 33 |  |  | 67 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T3-text-streamed-default.svg) |
-| php-mysqli (text-streamed) | 37 | 1 | 11 | 50 |  |  |  |  |  |  |  | 44 |  |  | 56 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-streamed-default.svg) |
-| php-pdo-mysql (text-streamed) | 42 | 1 | 7 | 49 |  |  |  |  |  |  |  | 38 |  |  | 62 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-streamed-default.svg) |
+| php-mysqli (text-streamed) | 52 | 2 | 11 | 34 |  |  | 1 |  |  |  |  | 64 |  |  | 36 | [svg](../results/profiles/svg/ps/php-mysqli/T3-text-streamed-default.svg) |
+| php-pdo-mysql (text-streamed) | 63 | 2 | 4 | 30 |  |  | 1 |  |  |  |  | 57 |  |  | 43 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T3-text-streamed-default.svg) |
 | py-aiomysql (text-streamed) | 11 | 0 | 13 | 75 |  |  |  |  |  |  |  | 99 |  | 1 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T3-text-streamed-default.svg) |
 | py-asyncmy (text-streamed) | 24 | 1 | 26 | 47 |  |  | 1 |  |  |  |  | 42 |  | 57 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T3-text-streamed-default.svg) |
 | py-mariadb (text-streamed) | 13 | 1 | 3 | 83 |  |  |  |  |  |  |  | 89 |  | 9 | 2 | [svg](../results/profiles/svg/ps/py-mariadb/T3-text-streamed-default.svg) |
@@ -263,8 +263,8 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | odbc-mysql (mix-text) | 82 | 6 |  |  |  |  | 4 | 6 | 1 |  |  | 95 |  | 1 | 4 | [svg](../results/profiles/svg/ps/odbc-mysql/T4-mix-text-default.svg) |
 | perl-dbd-mariadb (mix-text) | 96 | 2 |  |  |  |  | 2 |  |  | 1 |  | 21 |  |  | 79 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T4-mix-text-default.svg) |
 | perl-dbd-mysql (mix-text) | 94 | 4 |  |  |  |  | 2 |  |  |  |  | 20 |  |  | 80 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T4-mix-text-default.svg) |
-| php-mysqli (mix-text) | 19 | 3 | 13 | 52 |  |  | 6 | 4 | 1 | 2 | 1 | 46 |  |  | 54 | [svg](../results/profiles/svg/ps/php-mysqli/T4-mix-text-default.svg) |
-| php-pdo-mysql (mix-text) | 28 | 1 | 7 | 55 |  |  | 3 | 3 | 0 | 2 |  | 32 |  |  | 68 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T4-mix-text-default.svg) |
+| php-mysqli (mix-text) | 18 | 1 | 12 | 56 |  |  | 5 | 4 | 1 | 3 | 1 | 41 |  |  | 59 | [svg](../results/profiles/svg/ps/php-mysqli/T4-mix-text-default.svg) |
+| php-pdo-mysql (mix-text) | 33 | 1 | 7 | 48 |  |  | 5 | 4 | 1 | 2 |  | 39 |  |  | 61 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T4-mix-text-default.svg) |
 | py-aiomysql (mix-text) | 14 | 1 | 10 | 73 |  |  |  | 1 |  |  |  | 93 |  | 7 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T4-mix-text-default.svg) |
 | py-asyncmy (mix-text) | 25 | 1 | 16 | 48 |  |  | 1 | 7 | 2 |  |  | 59 |  | 41 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T4-mix-text-default.svg) |
 | py-mariadb (mix-text) | 61 | 2 | 7 | 26 |  |  | 2 | 1 |  | 1 |  | 72 |  | 26 | 2 | [svg](../results/profiles/svg/ps/py-mariadb/T4-mix-text-default.svg) |
@@ -323,8 +323,8 @@ Each profile samples the **measured iterations only** of one steady-state proces
 | odbc-mysql (10k-doc) | 17 | 11 |  |  |  |  | 34 | 30 | 5 |  | 3 | 93 |  | 4 | 3 | [svg](../results/profiles/svg/ps/odbc-mysql/T5-10k-doc-default.svg) |
 | perl-dbd-mariadb (10k-doc) | 76 | 4 |  |  |  |  | 3 | 9 | 2 | 4 | 1 | 25 |  |  | 75 | [svg](../results/profiles/svg/ps/perl-dbd-mariadb/T5-10k-doc-default.svg) |
 | perl-dbd-mysql (10k-doc) | 75 | 4 |  |  |  |  | 6 | 10 | 2 |  | 1 | 24 |  |  | 76 | [svg](../results/profiles/svg/ps/perl-dbd-mysql/T5-10k-doc-default.svg) |
-| php-mysqli (10k-doc) | 5 | 4 | 2 | 39 |  |  | 12 | 22 | 4 | 10 | 2 | 60 |  |  | 40 | [svg](../results/profiles/svg/ps/php-mysqli/T5-10k-doc-default.svg) |
-| php-pdo-mysql (10k-doc) | 6 | 4 | 3 | 39 |  |  | 12 | 19 | 4 | 10 | 3 | 58 |  |  | 42 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T5-10k-doc-default.svg) |
+| php-mysqli (10k-doc) | 5 | 5 | 3 | 41 |  |  | 8 | 20 | 3 | 11 | 3 | 56 |  |  | 44 | [svg](../results/profiles/svg/ps/php-mysqli/T5-10k-doc-default.svg) |
+| php-pdo-mysql (10k-doc) | 7 | 5 | 2 | 37 |  |  | 11 | 20 | 4 | 11 | 4 | 59 |  |  | 41 | [svg](../results/profiles/svg/ps/php-pdo-mysql/T5-10k-doc-default.svg) |
 | py-aiomysql (10k-doc) | 14 | 5 | 8 | 57 |  |  | 7 |  | 0 | 6 | 2 | 40 |  | 60 |  | [svg](../results/profiles/svg/ps/py-aiomysql/T5-10k-doc-default.svg) |
 | py-asyncmy (10k-doc) | 18 | 4 | 7 | 50 |  |  | 11 |  |  | 8 | 2 | 31 |  | 68 | 1 | [svg](../results/profiles/svg/ps/py-asyncmy/T5-10k-doc-default.svg) |
 | py-mariadb (10k-doc) | 16 | 12 | 2 | 14 |  |  | 10 | 20 | 6 | 16 | 5 | 78 |  | 22 | 1 | [svg](../results/profiles/svg/ps/py-mariadb/T5-10k-doc-default.svg) |

@@ -43,7 +43,7 @@ DISCLOSURE = ("> **AI-generated results.** This benchmark was designed, run and 
 COMMON = """All numbers are **client CPU per operation** (user + kernel, whole process, GC and JIT threads included), median of 5
 fresh processes, in steady state, shown as **Percona / MariaDB**; memory tables come from a separate memory pass.
 Interactive version: https://percona-lab.github.io/sql-driver-benchmark/ · Method: [SPEC.md](../SPEC.md) ·
-host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md).
+host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md) · anomalies checked and explained: [validation](validation.md).
 
 **Memory measures.** *Memory for the work* is the peak resident memory during a measured iteration minus the memory at its
 start. It reads near zero when a runtime keeps freed memory between iterations (Python's allocator, garbage-collected heaps),
@@ -92,6 +92,14 @@ The Node.js drivers' streamed results also changed: the runner consumed the driv
 generator (one more promise per row); it now iterates the driver's stream directly, as an application would (mysql2
 {old('node-mysql2','T3','text-streamed')} → {cpu('node-mysql2','T3','text-streamed')} ns/row, mariadb
 {old('node-mariadb','T3','text-streamed')} → {cpu('node-mariadb','T3','text-streamed')} ns/row).
+
+**Validation pass (2026-11-29 → 12-02).** Cases where a framework beat its driver, or a driver beat a lower-level library,
+were all checked; the measurement problems found were fixed and the affected cells rerun ([validation](validation.md)):
+.NET and Ruby YJIT optimize a method only after about 30 calls, so all short-iteration JIT cells were rerun with a minimum
+warm-up of 40 (.NET, Ruby), 20 (Node.js) or 10 (Java); Java 1k/10k/mixed documents with 40 and 15 measured iterations; the
+PHP driver runner, the C/C++/Go/Rust SQL-text inserts and a Ruby mysql2 runner bug were fixed. Now, for example,
+MySqlConnector wide rows cost {cpu('dotnet-mysqlconnector','T4','mix-text')} ns/cell and libmysqlclient builds a 1,000-row
+INSERT text for {cpu('c-libmysqlclient','T6','sqltext')} µs.
 
 """
 p1 = f"""# Phase 1 report — C, Go, Java, Python

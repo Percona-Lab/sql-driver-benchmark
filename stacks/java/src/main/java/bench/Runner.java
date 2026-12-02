@@ -180,7 +180,7 @@ public class Runner {
 
     public static String t4(Connection c) throws SQLException {
         String sql = variant.startsWith("int") ? "SELECT * FROM t_wide_int" : "SELECT * FROM t_wide_mix";
-        long nn = 0, isum = 0, slen = 0; int rows = 0;
+        long nn = 0, isum = 0, slen = 0; int rows = 0; long[] acc = new long[3];
         try (Statement st = stmtFor(c, false, variant.endsWith("binary"), sql); ResultSet r = exec(st, sql)) {
             ResultSetMetaData md = r.getMetaData(); int n = md.getColumnCount();
             int[] kind = new int[n + 1];
@@ -195,8 +195,10 @@ public class Runner {
                     default -> 6; // TIMESTAMP / DATETIME
                 };
             }
+            final boolean rowFn = "1".equals(System.getenv("EXP_ROWFN"));   // validation experiment only: per-row work in its own method
             while (r.next()) {
                 rows++;
+                if (rowFn) { touchRowT4(r, kind, n, acc); continue; }
                 for (int i = 2; i <= n; i++) {
                     switch (kind[i]) {
                         case 1 -> { long v = r.getLong(i); if (!r.wasNull()) { nn++; isum += v; } }
@@ -209,9 +211,22 @@ public class Runner {
                 }
             }
         }
+        nn += acc[0]; isum += acc[1]; slen += acc[2];
         ops = rows * 100L; return Long.toString(nn + isum + slen);
     }
 
+    static void touchRowT4(ResultSet r, int[] kind, int n, long[] acc) throws SQLException {
+        for (int i = 2; i <= n; i++) {
+            switch (kind[i]) {
+                case 1 -> { long v = r.getLong(i); if (!r.wasNull()) { acc[0]++; acc[1] += v; } }
+                case 2 -> { String v = r.getString(i); if (v != null) { acc[0]++; acc[2] += v.length(); } }
+                case 3 -> { BigDecimal v = r.getBigDecimal(i); if (v != null) acc[0]++; }
+                case 4 -> { r.getDouble(i); if (!r.wasNull()) acc[0]++; }
+                case 5 -> { if (r.getObject(i, LocalDate.class) != null) acc[0]++; }
+                default -> { if (r.getObject(i, LocalDateTime.class) != null) acc[0]++; }
+            }
+        }
+    }
     public static String[] t5parts() {
         String[] p = variant.split("-", 2);
         if (p[1].endsWith("-parse")) throw new NA("Java has no standard-library JSON parser");

@@ -24,7 +24,7 @@ below). Tests that a framework does not change (connects go through the driver) 
 All numbers are **client CPU per operation** (user + kernel, whole process, GC and JIT threads included), median of 5
 fresh processes, in steady state, shown as **Percona / MariaDB**; memory tables come from a separate memory pass.
 Interactive version: https://percona-lab.github.io/sql-driver-benchmark/ · Method: [SPEC.md](../SPEC.md) ·
-host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md).
+host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md) · anomalies checked and explained: [validation](validation.md).
 
 **Memory measures.** *Memory for the work* is the peak resident memory during a measured iteration minus the memory at its
 start. It reads near zero when a runtime keeps freed memory between iterations (Python's allocator, garbage-collected heaps),
@@ -44,16 +44,24 @@ once optimized code arrived, so the reported median mixed both. Every timed JIT 
 measured iteration more than 10% above the median of the last three → rerun with 10, 20, then 40 warm-up iterations), and
 the 90 earlier JIT cells whose median was more than 5% above their late-iteration level were rerun this way
 ([SPEC.md](../SPEC.md) section 6). Examples (Percona unless noted, before → after): MySqlConnector streamed rows
-480 → **120 ns/row**,
+480 → **113 ns/row**,
 MySql.Data 1,078 → 600 ns/row,
 Connector/J buffered rows on MariaDB 272 →
-160 ns/row, MariaDB Connector/J 1 KB documents on MariaDB
-1,107 → 399 ns/KB. A few JIT cells
+162 ns/row, MariaDB Connector/J 1 KB documents on MariaDB
+1,107 → 352 ns/KB. A few JIT cells
 still vary between or within processes (GC cycles, or different JIT outcomes per process); they carry the "noisy" note.
 The Node.js drivers' streamed results also changed: the runner consumed the driver's stream through an extra async
 generator (one more promise per row); it now iterates the driver's stream directly, as an application would (mysql2
-288 → 152 ns/row, mariadb
-165 → 91.5 ns/row).
+288 → 168 ns/row, mariadb
+165 → 91.2 ns/row).
+
+**Validation pass (2026-11-29 → 12-02).** Cases where a framework beat its driver, or a driver beat a lower-level library,
+were all checked; the measurement problems found were fixed and the affected cells rerun ([validation](validation.md)):
+.NET and Ruby YJIT optimize a method only after about 30 calls, so all short-iteration JIT cells were rerun with a minimum
+warm-up of 40 (.NET, Ruby), 20 (Node.js) or 10 (Java); Java 1k/10k/mixed documents with 40 and 15 measured iterations; the
+PHP driver runner, the C/C++/Go/Rust SQL-text inserts and a Ruby mysql2 runner bug were fixed. Now, for example,
+MySqlConnector wide rows cost 32.9 ns/cell and libmysqlclient builds a 1,000-row
+INSERT text for 99.5 µs.
 
 ## Key findings (Percona; MariaDB is similar, see the tables)
 
@@ -72,18 +80,18 @@ generator (one more promise per row); it now iterates the driver's stream direct
 - In Ruby the model lookup by primary key *is* the fastest path: ActiveRecord `find` 14
   µs, Sequel `Model[pk]` 10.1 µs; the "lighter" APIs we tried were slower (see the tuned list).
 
-**Large results: entities cost 4–28× the driver; the framework's own scalar/array API removes most of it**
+**Large results: entities cost 8–43× the driver; the framework's own scalar/array API removes most of it**
 - 1M rows as entities, ns/row: Eloquent 4,576, Doctrine ORM
   3,982, SQLAlchemy ORM 3,397, Sequelize
-  1,680, Hibernate 1,129, Prisma
-  752 — against 162 (PDO),
-  218 (mysqlclient), 107 (mysql2),
-  268 (Connector/J).
+  1,636, Hibernate 1,552, Prisma
+  763 — against 107 (PDO),
+  218 (mysqlclient), 102 (mysql2),
+  161 (Connector/J).
 - Tuned (scalars / arrays, no entities): Doctrine DQL scalar 79.7,
   Django `values_list` 202, Hibernate StatelessSession
-  304, Sequelize `raw: true`
-  219 ns/row. Prisma has no such option
-  (703 with `select`).
+  314, Sequelize `raw: true`
+  217 ns/row. Prisma has no such option
+  (685 with `select`).
 - **Memory for 1M entities** (growth since connect): Hibernate 1,532 MB,
   ActiveRecord 1,478 MB, Sequelize
   1,309 MB, SQLAlchemy ORM
@@ -94,17 +102,17 @@ generator (one more promise per row); it now iterates the driver's stream direct
   42.1 MB.
 - Streaming through the framework: GORM `Rows` + `ScanRows` 893 ns/row vs go-sql-driver
   101 (8.9×); Drizzle's `iterator()`
-  1,829 ns/row vs mysql2 152. ActiveRecord cannot
+  1,807 ns/row vs mysql2 168. ActiveRecord cannot
   stream (its `find_each` runs 1,000 keyset queries); Sequelize and Prisma have no row streaming.
 
 **Wide rows and large values**
 - 100 mixed-type columns: Doctrine ORM 640 ns/cell and Eloquent
-  802 vs PDO 69.8; Prisma
-  893 vs mariadb 216; Diesel
+  802 vs PDO 53.9; Prisma
+  875 vs mariadb 218; Diesel
   53.7 vs libmysqlclient 11.1 (its per-column
   deserialization dominates in an otherwise cheap stack).
 - Large values cost little extra: on 10 KB BLOBs most frameworks are within 1.1–1.8× of their driver (Dapper
-  1.5×, GORM 1.2×, TypeORM
+  1.9×, GORM 1.2×, TypeORM
   1.2×); copying the bytes is the driver's work. Defaults that load the whole entity
   also read the row's other large column: SQLAlchemy ORM 2.4× and Diesel
   2.2× by default, 1.1× and
@@ -175,23 +183,23 @@ cheaper API than the driver's default (e.g. numeric arrays instead of PDO's FETC
 | py-sqlalchemy-core (text-buffered) | 483 | 484 | py-mysqlclient (text-buffered) 218 | 2.2× | 2.2× |
 | py-sqlalchemy-orm (text-buffered) | 3,397 | 2,137 | py-mysqlclient (text-buffered) 218 | 15.6× | 9.8× |
 | py-django-orm (text-buffered) | 1,987 | 202 | py-mysqlclient (text-buffered) 218 | 9.1× | 0.9× |
-| java-jdbctemplate (text-buffered) | 289 | 120 | java-connector-j (text-buffered) 268 | 1.1× | 0.5× |
-| java-jooq (text-buffered) | 269 | 165 | java-connector-j (text-buffered) 268 | 1.0× | 0.7× |
-| java-hibernate (text-buffered) | 1,129 | 304 | java-connector-j (text-buffered) 268 | 4.2× | 1.3× |
+| java-jdbctemplate (text-buffered) | 165 | 117 | java-connector-j (text-buffered) 161 | 1.0× | 0.9× |
+| java-jooq (text-buffered) | 306 | 164 | java-connector-j (text-buffered) 161 | 1.9× | 1.3× |
+| java-hibernate (text-buffered) | 1,552 | 314 | java-connector-j (text-buffered) 161 | 9.6× | 2.4× |
 | go-sqlx (text-buffered) | 222 | 222 | go-sql-driver (–) – | – | – |
 | go-gorm (text-buffered) | 323 | 291 | go-sql-driver (–) – | – | – |
-| node-knex (text-buffered) | 103 | – | node-mysql2 (text-buffered) 107 | 1.0× | – |
-| node-drizzle (text-buffered) | 217 | 216 | node-mysql2 (text-buffered) 107 | 2.0× | 4.3× |
-| node-sequelize (text-buffered) | 1,680 | 219 | node-mysql2 (text-buffered) 107 | 15.7× | 4.4× |
-| node-typeorm (text-buffered) | 632 | 108 | node-mysql2 (text-buffered) 107 | 5.9× | 2.2× |
-| node-prisma (text-buffered) | 752 | 703 | node-mariadb (text-buffered) 98.6 | 7.6× | 6.1× |
-| dotnet-dapper (text-buffered) | 140 | 141 | dotnet-mysqlconnector (–) – | – | – |
-| dotnet-efcore (text-buffered) | 1,109 | 310 | dotnet-mysqlconnector (–) – | – | – |
-| php-dbal (text-buffered) | 170 | 80 | php-pdo-mysql (text-buffered) 162 | 1.1× | 0.6× |
-| php-doctrine-orm (text-buffered) | 3,982 | 79.7 | php-pdo-mysql (text-buffered) 162 | 24.6× | 0.6× |
-| php-eloquent (text-buffered) | 4,576 | 230 | php-pdo-mysql (text-buffered) 162 | 28.3× | 1.9× |
-| rb-sequel (text-buffered) | 260 | 238 | rb-mysql2 (text-buffered) 232 | 1.1× | 1.3× |
-| rb-activerecord (text-buffered) | 630 | 217 | rb-mysql2 (text-buffered) 232 | 2.7× | 1.2× |
+| node-knex (text-buffered) | 102 | – | node-mysql2 (text-buffered) 102 | 1.0× | – |
+| node-drizzle (text-buffered) | 216 | 214 | node-mysql2 (text-buffered) 102 | 2.1× | 4.4× |
+| node-sequelize (text-buffered) | 1,636 | 217 | node-mysql2 (text-buffered) 102 | 16.1× | 4.4× |
+| node-typeorm (text-buffered) | 641 | 110 | node-mysql2 (text-buffered) 102 | 6.3× | 2.2× |
+| node-prisma (text-buffered) | 763 | 685 | node-mariadb (text-buffered) 97.7 | 7.8× | 16.8× |
+| dotnet-dapper (text-buffered) | 160 | 130 | dotnet-mysqlconnector (–) – | – | – |
+| dotnet-efcore (text-buffered) | 1,140 | 333 | dotnet-mysqlconnector (–) – | – | – |
+| php-dbal (text-buffered) | 170 | 80 | php-pdo-mysql (text-buffered) 107 | 1.6× | 0.8× |
+| php-doctrine-orm (text-buffered) | 3,982 | 79.7 | php-pdo-mysql (text-buffered) 107 | 37.1× | 0.8× |
+| php-eloquent (text-buffered) | 4,576 | 230 | php-pdo-mysql (text-buffered) 107 | 42.6× | 2.3× |
+| rb-sequel (text-buffered) | 249 | 220 | rb-mysql2 (text-buffered) 244 | 1.0× | 1.3× |
+| rb-activerecord (text-buffered) | 601 | 191 | rb-mysql2 (text-buffered) 244 | 2.5× | 1.1× |
 | rust-seaorm (binary-buffered) | 325 | 301 | rust-sqlx (binary-buffered) 293 | 1.1× | 1.0× |
 | rust-diesel (binary-buffered) | 71.4 | 44.2 | c-libmysqlclient (binary-buffered) 26.8 | 2.7× | 1.6× |
 
@@ -202,21 +210,21 @@ cheaper API than the driver's default (e.g. numeric arrays instead of PDO's FETC
 | py-sqlalchemy-core (text-streamed) | 351 | 339 | py-mysqlclient (text-streamed) 320 | 1.1× | 1.1× |
 | py-sqlalchemy-orm (text-streamed) | 2,121 | 2,122 | py-mysqlclient (text-streamed) 320 | 6.6× | 6.6× |
 | py-django-orm (text-streamed) | 1,824 | 184 | py-mysqlclient (text-streamed) 320 | 5.7× | 0.6× |
-| java-jdbctemplate (text-streamed) | 147 | 122 | java-connector-j (text-streamed) 149 | 1.0× | 1.0× |
-| java-jooq (text-streamed) | 195 | 168 | java-connector-j (text-streamed) 149 | 1.3× | 1.4× |
-| java-hibernate (text-streamed) | 1,383 | 313 | java-connector-j (text-streamed) 149 | 9.3× | 2.6× |
+| java-jdbctemplate (text-streamed) | 144 | 117 | java-connector-j (text-streamed) 148 | 1.0× | 1.0× |
+| java-jooq (text-streamed) | 196 | 164 | java-connector-j (text-streamed) 148 | 1.3× | 1.4× |
+| java-hibernate (text-streamed) | 1,093 | 304 | java-connector-j (text-streamed) 148 | 7.4× | 2.6× |
 | go-sqlx (text-streamed) | 197 | 197 | go-sql-driver (text-streamed) 101 | 1.9× | 2.0× |
 | go-gorm (text-streamed) | 893 | 843 | go-sql-driver (text-streamed) 101 | 8.9× | 8.4× |
-| node-knex (text-streamed) | 255 | – | node-mysql2 (text-streamed) 152 | 1.7× | – |
-| node-drizzle (text-streamed) | 1,829 | 1,829 | node-mysql2 (text-streamed) 152 | 12.0× | 11.6× |
-| node-typeorm (text-streamed) | 174 | 176 | node-mysql2 (text-streamed) 152 | 1.1× | 1.1× |
-| dotnet-dapper (text-streamed) | 137 | 140 | dotnet-mysqlconnector (text-streamed) 120 | 1.1× | 1.2× |
-| dotnet-efcore (text-streamed) | 1,049 | 211 | dotnet-mysqlconnector (text-streamed) 120 | 8.7× | 1.8× |
-| php-dbal (text-streamed) | 154 | 155 | php-pdo-mysql (text-streamed) 156 | 1.0× | 1.3× |
-| php-doctrine-orm (text-streamed) | 4,135 | 79.3 | php-pdo-mysql (text-streamed) 156 | 26.6× | 0.7× |
-| php-eloquent (text-streamed) | 541 | 541 | php-pdo-mysql (text-streamed) 156 | 3.5× | 4.5× |
-| rb-sequel (text-streamed) | 241 | 183 | rb-mysql2 (text-streamed) 198 | 1.2× | 1.1× |
-| rb-activerecord (text-streamed) | 735 | 228 | rb-mysql2 (text-streamed) 198 | 3.7× | 1.4× |
+| node-knex (text-streamed) | 264 | – | node-mysql2 (text-streamed) 168 | 1.6× | – |
+| node-drizzle (text-streamed) | 1,807 | 1,826 | node-mysql2 (text-streamed) 168 | 10.7× | 11.8× |
+| node-typeorm (text-streamed) | 167 | 163 | node-mysql2 (text-streamed) 168 | 1.0× | 1.1× |
+| dotnet-dapper (text-streamed) | 127 | 129 | dotnet-mysqlconnector (text-streamed) 113 | 1.1× | 1.1× |
+| dotnet-efcore (text-streamed) | 1,049 | 211 | dotnet-mysqlconnector (text-streamed) 113 | 9.3× | 1.9× |
+| php-dbal (text-streamed) | 154 | 155 | php-pdo-mysql (text-streamed) 102 | 1.5× | 1.6× |
+| php-doctrine-orm (text-streamed) | 4,135 | 79.3 | php-pdo-mysql (text-streamed) 102 | 40.6× | 0.8× |
+| php-eloquent (text-streamed) | 541 | 541 | php-pdo-mysql (text-streamed) 102 | 5.3× | 5.6× |
+| rb-sequel (text-streamed) | 239 | 182 | rb-mysql2 (text-streamed) 196 | 1.2× | 1.1× |
+| rb-activerecord (text-streamed) | 730 | 231 | rb-mysql2 (text-streamed) 196 | 3.7× | 1.4× |
 | rust-seaorm (binary-streamed) | 344 | 319 | rust-sqlx (binary-streamed) 277 | 1.2× | 1.2× |
 | rust-diesel (binary-streamed) | 68.6 | 43.7 | c-libmysqlclient (binary-streamed) 24.6 | 2.8× | 1.8× |
 
@@ -227,23 +235,23 @@ cheaper API than the driver's default (e.g. numeric arrays instead of PDO's FETC
 | py-sqlalchemy-core (mix-text) | 205 | 205 | py-mysqlclient (mix-text) 197 | 1.0× | 1.0× |
 | py-sqlalchemy-orm (mix-text) | 449 | 367 | py-mysqlclient (mix-text) 197 | 2.3× | 1.9× |
 | py-django-orm (mix-text) | 366 | 199 | py-mysqlclient (mix-text) 197 | 1.9× | 1.0× |
-| java-jdbctemplate (mix-text) | 64.5 | 60.6 | java-connector-j (mix-text) 87.3 | 0.7× | 0.7× |
-| java-jooq (mix-text) | 249 | 221 | java-connector-j (mix-text) 87.3 | 2.8× | 2.5× |
-| java-hibernate (mix-text) | 263 | 234 | java-connector-j (mix-text) 87.3 | 3.0× | 2.6× |
+| java-jdbctemplate (mix-text) | 63.9 | 59.2 | java-connector-j (mix-text) 88.6 | 0.7× | 0.7× |
+| java-jooq (mix-text) | 184 | 221 | java-connector-j (mix-text) 88.6 | 2.1× | 2.5× |
+| java-hibernate (mix-text) | 192 | 131 | java-connector-j (mix-text) 88.6 | 2.2× | 1.5× |
 | go-sqlx (mix-text) | 127 | 131 | go-sql-driver (mix-text) 61.9 | 2.1× | 2.1× |
 | go-gorm (mix-text) | 222 | 207 | go-sql-driver (mix-text) 61.9 | 3.6× | 3.4× |
-| node-knex (mix-text) | 132 | – | node-mysql2 (mix-text) 131 | 1.0× | – |
-| node-drizzle (mix-text) | 287 | 288 | node-mysql2 (mix-text) 131 | 2.2× | 2.9× |
-| node-sequelize (mix-text) | 462 | 303 | node-mysql2 (mix-text) 131 | 3.5× | 3.1× |
-| node-typeorm (mix-text) | 260 | 304 | node-mysql2 (mix-text) 131 | 2.0× | 3.1× |
-| node-prisma (mix-text) | 893 | 900 | node-mariadb (mix-text) 216 | 4.1× | 8.1× |
-| dotnet-dapper (mix-text) | 217 | 159 | dotnet-mysqlconnector (mix-text) 122 | 1.8× | 1.3× |
-| dotnet-efcore (mix-text) | 316 | 84.1 | dotnet-mysqlconnector (mix-text) 122 | 2.6× | 0.7× |
-| php-dbal (mix-text) | 124 | 102 | php-pdo-mysql (mix-text) 69.8 | 1.8× | 2.4× |
-| php-doctrine-orm (mix-text) | 640 | 432 | php-pdo-mysql (mix-text) 69.8 | 9.2× | 10.1× |
-| php-eloquent (mix-text) | 802 | 140 | php-pdo-mysql (mix-text) 69.8 | 11.5× | 3.3× |
-| rb-sequel (mix-text) | 317 | 246 | rb-mysql2 (mix-text) 261 | 1.2× | 1.3× |
-| rb-activerecord (mix-text) | 562 | 313 | rb-mysql2 (mix-text) 261 | 2.2× | 1.6× |
+| node-knex (mix-text) | 129 | – | node-mysql2 (mix-text) 130 | 1.0× | – |
+| node-drizzle (mix-text) | 288 | 286 | node-mysql2 (mix-text) 130 | 2.2× | 2.9× |
+| node-sequelize (mix-text) | 499 | 283 | node-mysql2 (mix-text) 130 | 3.9× | 2.9× |
+| node-typeorm (mix-text) | 278 | 304 | node-mysql2 (mix-text) 130 | 2.1× | 3.1× |
+| node-prisma (mix-text) | 875 | 888 | node-mariadb (mix-text) 218 | 4.0× | 8.1× |
+| dotnet-dapper (mix-text) | 97.5 | 41.3 | dotnet-mysqlconnector (mix-text) 32.9 | 3.0× | 1.3× |
+| dotnet-efcore (mix-text) | 132 | 84 | dotnet-mysqlconnector (mix-text) 32.9 | 4.0× | 2.6× |
+| php-dbal (mix-text) | 124 | 102 | php-pdo-mysql (mix-text) 53.9 | 2.3× | 2.4× |
+| php-doctrine-orm (mix-text) | 640 | 432 | php-pdo-mysql (mix-text) 53.9 | 11.9× | 10.1× |
+| php-eloquent (mix-text) | 802 | 140 | php-pdo-mysql (mix-text) 53.9 | 14.9× | 3.3× |
+| rb-sequel (mix-text) | 324 | 242 | rb-mysql2 (mix-text) 259 | 1.3× | 1.3× |
+| rb-activerecord (mix-text) | 556 | 323 | rb-mysql2 (mix-text) 259 | 2.1× | 1.7× |
 | rust-seaorm (mix-binary) | 145 | 144 | rust-sqlx (mix-binary) 132 | 1.1× | 1.1× |
 | rust-diesel (mix-binary) | 53.7 | 53.1 | c-libmysqlclient (mix-binary) 11.1 | 4.9× | 4.8× |
 
@@ -254,23 +262,23 @@ cheaper API than the driver's default (e.g. numeric arrays instead of PDO's FETC
 | py-sqlalchemy-core (10k-doc_bin) | 379 | 377 | py-mysqlclient (10k-doc_bin) 349 | 1.1× | 1.1× |
 | py-sqlalchemy-orm (10k-doc_bin) | 855 | 378 | py-mysqlclient (10k-doc_bin) 349 | 2.4× | 1.1× |
 | py-django-orm (10k-doc_bin) | 514 | 370 | py-mysqlclient (10k-doc_bin) 349 | 1.5× | 1.1× |
-| java-jdbctemplate (10k-doc_bin) | 460 | 303 | java-connector-j (10k-doc_bin) 385 | 1.2× | 0.8× |
-| java-jooq (10k-doc_bin) | 498 | 526 | java-connector-j (10k-doc_bin) 385 | 1.3× | 1.4× |
-| java-hibernate (10k-doc_bin) | 480 | 481 | java-connector-j (10k-doc_bin) 385 | 1.2× | 1.3× |
+| java-jdbctemplate (10k-doc_bin) | 319 | 274 | java-connector-j (10k-doc_bin) 282 | 1.1× | 1.0× |
+| java-jooq (10k-doc_bin) | 358 | 345 | java-connector-j (10k-doc_bin) 282 | 1.3× | 1.2× |
+| java-hibernate (10k-doc_bin) | 345 | 328 | java-connector-j (10k-doc_bin) 282 | 1.2× | 1.2× |
 | go-sqlx (10k-doc_bin) | 306 | 307 | go-sql-driver (10k-doc_bin) 257 | 1.2× | 1.2× |
 | go-gorm (10k-doc_bin) | 314 | 309 | go-sql-driver (10k-doc_bin) 257 | 1.2× | 1.2× |
-| node-knex (10k-doc_bin) | 615 | – | node-mysql2 (10k-doc_bin) 505 | 1.2× | – |
-| node-drizzle (10k-doc_bin) | 666 | 682 | node-mysql2 (10k-doc_bin) 505 | 1.3× | 1.4× |
-| node-sequelize (10k-doc_bin) | 889 | 707 | node-mysql2 (10k-doc_bin) 505 | 1.8× | 1.4× |
-| node-typeorm (10k-doc_bin) | 629 | 647 | node-mysql2 (10k-doc_bin) 505 | 1.2× | 1.3× |
-| node-prisma (10k-doc_bin) | 1,472 | 1,479 | node-mariadb (10k-doc_bin) 514 | 2.9× | 3.0× |
-| dotnet-dapper (10k-doc_bin) | 435 | 432 | dotnet-mysqlconnector (10k-doc_bin) 300 | 1.5× | 1.4× |
-| dotnet-efcore (10k-doc_bin) | 513 | 514 | dotnet-mysqlconnector (10k-doc_bin) 300 | 1.7× | 1.7× |
-| php-dbal (10k-doc_bin) | 791 | 789 | php-pdo-mysql (10k-doc_bin) 569 | 1.4× | 1.4× |
-| php-doctrine-orm (10k-doc_bin) | 792 | 771 | php-pdo-mysql (10k-doc_bin) 569 | 1.4× | 1.4× |
-| php-eloquent (10k-doc_bin) | 670 | 669 | php-pdo-mysql (10k-doc_bin) 569 | 1.2× | 1.2× |
-| rb-sequel (10k-doc_bin) | 925 | 608 | rb-mysql2 (10k-doc_bin) 569 | 1.6× | 1.0× |
-| rb-activerecord (10k-doc_bin) | 945 | 574 | rb-mysql2 (10k-doc_bin) 569 | 1.7× | 0.9× |
+| node-knex (10k-doc_bin) | 598 | – | node-mysql2 (10k-doc_bin) 513 | 1.2× | – |
+| node-drizzle (10k-doc_bin) | 674 | 675 | node-mysql2 (10k-doc_bin) 513 | 1.3× | 1.4× |
+| node-sequelize (10k-doc_bin) | 854 | 706 | node-mysql2 (10k-doc_bin) 513 | 1.7× | 1.4× |
+| node-typeorm (10k-doc_bin) | 636 | 619 | node-mysql2 (10k-doc_bin) 513 | 1.2× | 1.3× |
+| node-prisma (10k-doc_bin) | 1,545 | 1,546 | node-mariadb (10k-doc_bin) 525 | 2.9× | 3.0× |
+| dotnet-dapper (10k-doc_bin) | 430 | 394 | dotnet-mysqlconnector (10k-doc_bin) 227 | 1.9× | 1.7× |
+| dotnet-efcore (10k-doc_bin) | 380 | 371 | dotnet-mysqlconnector (10k-doc_bin) 227 | 1.7× | 1.6× |
+| php-dbal (10k-doc_bin) | 791 | 789 | php-pdo-mysql (10k-doc_bin) 558 | 1.4× | 1.4× |
+| php-doctrine-orm (10k-doc_bin) | 792 | 771 | php-pdo-mysql (10k-doc_bin) 558 | 1.4× | 1.4× |
+| php-eloquent (10k-doc_bin) | 670 | 669 | php-pdo-mysql (10k-doc_bin) 558 | 1.2× | 1.2× |
+| rb-sequel (10k-doc_bin) | 934 | 611 | rb-mysql2 (10k-doc_bin) 558 | 1.7× | 1.0× |
+| rb-activerecord (10k-doc_bin) | 966 | 577 | rb-mysql2 (10k-doc_bin) 558 | 1.7× | 0.9× |
 | rust-seaorm (10k-doc_bin) | 267 | 255 | rust-sqlx (10k-doc_bin) 222 | 1.2× | 1.1× |
 | rust-diesel (10k-doc_bin) | 512 | 178 | c-libmysqlclient (10k-doc_bin) 230 | 2.2× | 0.8× |
 
@@ -413,45 +421,45 @@ open their own connections.
 
 | stack | config | text-buffered | text-buffered+tls | text-streamed | text-streamed+tls | binary-buffered | binary-streamed |
 |---|---|---|---|---|---|---|---|
-| py-sqlalchemy-core | default | 483 / 484 | 523 / 522 | 351 / 338 | 384 / 380 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-core | tuned | 484 / 485 | 522 / 525 | 339 / 339 | 379 / 379 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | default | 3,397 / 3,439 | 3,463 / 3,471 | 2,121 / 2,145 | 2,154 / 2,163 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | tuned | 2,137 / 2,123 | 2,160 / 2,163 | 2,122 / 2,130 | 2,172 / 2,161 | n/a / n/a | n/a / n/a |
-| py-django-orm | default | 1,987 / 1,979 | 2,030 / 2,028 | 1,824 / 1,818 | 1,869 / 1,851 | n/a / n/a | n/a / n/a |
-| py-django-orm | tuned | 202 / 203 | 244 / 243 | 184 / 184 | 225 / 225 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | default | 289 / 274 | 173¹⁵˒¹⁶ / 171¹⁵˒¹⁶ | 147 / 146 | 152 / 147 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 120 / 120 | 126 / 121 | 122 / 118 | 123 / 122 | n/a / n/a | n/a / n/a |
-| java-jooq | default | 269¹⁵˒¹⁶ / 282¹⁵˒¹⁶ | 308¹⁵˒¹⁶ / 280¹⁵˒¹⁶ | 195 / 198 | 204 / 205 | n/a / n/a | n/a / n/a |
-| java-jooq | tuned | 165 / 166 | 167 / 167 | 168 / 166 | 168 / 168 | n/a / n/a | n/a / n/a |
-| java-hibernate | default | 1,129¹⁵˒¹⁶ / 1,120¹⁵˒¹⁶ | 1,521¹⁵˒¹⁶ / 1,613¹⁵˒¹⁶ | 1,383¹⁵˒¹⁶ / 1,124¹⁵˒¹⁶ | 1,246¹⁵˒¹⁶ / 1,005¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
-| java-hibernate | tuned | 304 / 312 | 316 / 311 | 313 / 302 | 313 / 323 | n/a / n/a | n/a / n/a |
+| py-sqlalchemy-core | default | 483 / 484 | 523 / 522 | 351³⁵ / 338³⁵ | 384³⁵ / 380³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-core | tuned | 484 / 485 | 522 / 525 | 339³⁵ / 339³⁵ | 379³⁵ / 379³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | default | 3,397 / 3,439 | 3,463 / 3,471 | 2,121³⁵ / 2,145³⁵ | 2,154³⁵ / 2,163³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | tuned | 2,137 / 2,123 | 2,160 / 2,163 | 2,122³⁵ / 2,130³⁵ | 2,172³⁵ / 2,161³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | default | 1,987 / 1,979 | 2,030 / 2,028 | 1,824³⁵ / 1,818³⁵ | 1,869³⁵ / 1,851³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | tuned | 202 / 203 | 244 / 243 | 184³⁵ / 184³⁵ | 225³⁵ / 225³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| java-jdbctemplate | default | 165¹⁶ / 165¹⁵˒¹⁶ | 203¹⁶ / 173¹⁶ | 144 / 144 | 145 / 146 | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 117³² / 118³² | 124³² / 121³² | 117³² / 117³² | 124³² / 125³² | n/a³² / n/a³² | n/a³² / n/a³² |
+| java-jooq | default | 306¹⁵˒¹⁶ / 286¹⁵˒¹⁶ | 268¹⁶ / 267¹⁶ | 196 / 197 | 202 / 202 | n/a / n/a | n/a / n/a |
+| java-jooq | tuned | 164 / 164 | 167 / 168 | 164 / 163 | 167 / 167 | n/a / n/a | n/a / n/a |
+| java-hibernate | default | 1,552¹⁶ / 1,579¹⁵˒¹⁶ | 1,471¹⁵˒¹⁶ / 1,143¹⁵˒¹⁶ | 1,093¹⁵˒¹⁶ / 1,200¹⁵˒¹⁶ | 981¹⁵˒¹⁶ / 987¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
+| java-hibernate | tuned | 314 / 310¹⁵ | 322 / 307 | 304 / 305 | 308 / 310 | n/a / n/a | n/a / n/a |
 | go-sqlx | default | 222 / 221 | 228 / 231 | 197 / 198 | 196 / 202 | n/a / n/a | n/a / n/a |
 | go-sqlx | tuned | 222 / 223 | 225 / 229 | 197 / 197 | 197 / 201 | n/a / n/a | n/a / n/a |
 | go-gorm | default | 323 / 323 | 325 / 328 | 893 / 895 | 907 / 944 | n/a / n/a | n/a / n/a |
 | go-gorm | tuned | 291 / 288 | 291 / 290 | 843 / 842 | 855 / 891 | n/a / n/a | n/a / n/a |
-| node-knex | default | 103 / 103¹⁵˒¹⁶ | 105¹⁶ / 106¹⁶ | 255 / 270 | 256 / 255 | n/a / n/a | n/a / n/a |
-| node-drizzle | default | 217¹⁶ / 216¹⁶ | 221¹⁶ / 231¹⁵˒¹⁶ | 1,829 / 1,847¹⁶ | 1,837¹⁶ / 1,896¹⁶ | n/a / n/a | n/a / n/a |
-| node-drizzle | tuned | 216¹⁶ / 215¹⁵˒¹⁶ | 222¹⁵˒¹⁶ / 226¹⁵˒¹⁶ | 1,829 / 1,859 | 1,791¹⁶ / 1,898¹⁶ | n/a / n/a | n/a / n/a |
-| node-typeorm | default | 632 / 679¹⁵˒¹⁶ | 630 / 659¹⁵˒¹⁶ | 174¹⁵ / 189¹⁵ | 175 / 187¹⁵ | n/a / n/a | n/a / n/a |
-| node-typeorm | tuned | 108 / 105¹⁵˒¹⁶ | 111 / 114¹⁶ | 176¹⁵ / 180¹⁵ | 184 / 178¹⁵ | n/a / n/a | n/a / n/a |
-| node-sequelize | default | 1,680 / 1,666¹⁶ | 1,674 / 1,665¹⁶ | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
-| node-sequelize | tuned | 219¹⁶ / 218¹⁶ | 226¹⁵˒¹⁶ / 215¹⁵˒¹⁶ | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
-| node-prisma | default | 752¹⁶ / 728¹⁵˒¹⁶ | 775 / 751 | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
-| node-prisma | tuned | 703¹⁶ / 669¹⁶ | 685 / 689 | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
-| dotnet-dapper | default | 140¹⁵ / 137¹⁵ | 137 / 139 | 137 / 139¹⁵ | 128¹⁵ / 129¹⁵ | n/a / n/a | n/a / n/a |
-| dotnet-dapper | tuned | 141 / 140¹⁵ | 132¹⁵ / 129¹⁵ | 140¹⁵ / 135¹⁵ | 132¹⁵ / 129 | n/a / n/a | n/a / n/a |
-| dotnet-efcore | default | 1,109 / 1,118 | 1,103 / 1,122 | 1,049 / 1,049 | 1,070 / 1,051 | n/a / n/a | n/a / n/a |
-| dotnet-efcore | tuned | 310 / 310 | 313 / 316 | 211 / 193 | 214 / 197 | n/a / n/a | n/a / n/a |
+| node-knex | default | 102¹⁶ / 102¹⁶ | 104¹⁶ / 106¹⁶ | 264 / 259 | 259 / 251 | n/a / n/a | n/a / n/a |
+| node-drizzle | default | 216¹⁶ / 216¹⁶ | 218¹⁵˒¹⁶ / 217¹⁵˒¹⁶ | 1,807¹⁶˒³⁸ / 1,819¹⁶˒³⁸ | 1,827¹⁶˒³⁸ / 1,873¹⁶˒³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
+| node-drizzle | tuned | 214¹⁶ / 215¹⁶ | 222¹⁵˒¹⁶ / 217¹⁶ | 1,826³⁸ / 1,823³⁸ | 1,832¹⁶˒³⁸ / 1,840¹⁶˒³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
+| node-typeorm | default | 641¹⁶ / 636¹⁵˒¹⁶ | 639 / 640 | 167 / 169 | 191 / 168¹⁵ | n/a / n/a | n/a / n/a |
+| node-typeorm | tuned | 110¹⁶ / 108¹⁶ | 112¹⁶ / 113¹⁶ | 163 / 166¹⁵ | 169¹⁵ / 182¹⁵ | n/a / n/a | n/a / n/a |
+| node-sequelize | default | 1,636¹⁶ / 1,653¹⁶ | 1,686¹⁶ / 1,661¹⁶ | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+| node-sequelize | tuned | 217¹⁵˒¹⁶ / 217¹⁶ | 216¹⁶ / 225¹⁶ | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+| node-prisma | default | 763¹⁶ / 739¹⁶ | 751 / 762 | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+| node-prisma | tuned | 685¹⁶ / 693¹⁶ | 671 / 681¹⁶ | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+| dotnet-dapper | default | 160¹⁶ / 160¹⁶ | 138¹⁵˒¹⁶ / 160¹⁵˒¹⁶ | 127 / 126 | 127¹⁶ / 127 | n/a / n/a | n/a / n/a |
+| dotnet-dapper | tuned | 130¹⁶ / 127 | 127 / 128 | 129¹⁶ / 127 | 127 / 128 | n/a / n/a | n/a / n/a |
+| dotnet-efcore | default | 1,140¹⁶ / 1,150¹⁶ | 1,147¹⁶ / 1,145¹⁶ | 1,049¹⁶ / 1,045¹⁶ | 1,048¹⁶ / 1,053¹⁶ | n/a / n/a | n/a / n/a |
+| dotnet-efcore | tuned | 333 / 330¹⁶ | 330 / 331¹⁶ | 211 / 194 | 194 / 196 | n/a / n/a | n/a / n/a |
 | php-dbal | default | 170 / 169 | 173 / 171 | 154 / 155 | 155 / 155 | n/a / n/a | n/a / n/a |
 | php-dbal | tuned | 80 / 80.8 | 82.6 / 81.6 | 155 / 155 | 155 / 155 | n/a / n/a | n/a / n/a |
 | php-doctrine-orm | default | 3,982 / 3,936 | 3,994 / 3,947 | 4,135 / 4,102 | 4,123 / 4,093 | n/a / n/a | n/a / n/a |
 | php-doctrine-orm | tuned | 79.7 / 79.8 | 81.3 / 81.5 | 79.3 / 80.4 | 81.6 / 81.8 | n/a / n/a | n/a / n/a |
 | php-eloquent | default | 4,576 / 4,579 | 4,601 / 4,608 | 541 / 541 | 540 / 540 | n/a / n/a | n/a / n/a |
 | php-eloquent | tuned | 230 / 229 | 230 / 229 | 541 / 541 | 540 / 543 | n/a / n/a | n/a / n/a |
-| rb-sequel | default | 260 / 257 | 301 / 297 | 241 / 237 | 295 / 289 | n/a / n/a | n/a / n/a |
-| rb-sequel | tuned | 238 / 239 | 280 / 280 | 183 / 183 | 227 / 229 | n/a / n/a | n/a / n/a |
-| rb-activerecord | default | 630 / 621 | 661 / 667 | 735¹⁸ / 733¹⁸ | 778¹⁸ / 777¹⁸ | n/a / n/a | n/a¹⁸ / n/a¹⁸ |
-| rb-activerecord | tuned | 217 / 216 | 258 / 258 | 228¹⁸ / 227¹⁸ | 273¹⁸ / 273¹⁸ | n/a / n/a | n/a¹⁸ / n/a¹⁸ |
+| rb-sequel | default | 249¹⁶ / 247¹⁶ | 289¹⁶ / 287¹⁶ | 239 / 236 | 289¹⁶ / 282 | n/a / n/a | n/a / n/a |
+| rb-sequel | tuned | 220 / 222 | 262 / 262 | 182 / 181 | 225 / 226 | n/a / n/a | n/a / n/a |
+| rb-activerecord | default | 601¹⁶ / 607¹⁶ | 641¹⁶ / 645¹⁶ | 730¹⁸ / 732¹⁸ | 778¹⁸ / 778¹⁸ | n/a / n/a | n/a¹⁸ / n/a¹⁸ |
+| rb-activerecord | tuned | 191 / 191 | 233 / 233 | 231¹⁸ / 230¹⁸ | 275¹⁸ / 276¹⁸ | n/a / n/a | n/a¹⁸ / n/a¹⁸ |
 | rust-diesel | default | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a | 71.4 / 70.1 | 68.6 / 67.6 |
 | rust-diesel | tuned | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a | 44.2 / 44.2 | 43.7 / 44.3 |
 | rust-seaorm | default | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a | 325 / 332 | 344 / 344 |
@@ -460,6 +468,9 @@ open their own connections.
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁸ **ActiveRecord has no row streaming.** ActiveRecord cannot stream a result set. The streamed variant uses its batch API (find_each / in_batches, 1,000 rows per keyset page), i.e. 1,000 queries instead of one.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁵ **Frameworks fetch in chunks.** Django and SQLAlchemy read streamed results with fetchmany(); the driver runner uses the plain cursor iterator, one call per row. A cheaper driver API, not lower framework overhead. (Validation report: reports/validation.md.)  
+³⁸ **Drizzle iterator per-row cost.** Drizzle's iterator pauses and resumes the driver stream and races three promises for every row. (Validation report: reports/validation.md.)  
 
 ### T4 — client CPU, ns/cell (Percona / MariaDB)
 
@@ -471,39 +482,39 @@ open their own connections.
 | py-sqlalchemy-orm | tuned | 242 / 238 | 367 / 361 | n/a / n/a | n/a / n/a |
 | py-django-orm | default | 183 / 182 | 366 / 363 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 68.5 / 69.4 | 199 / 203 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | default | 105¹⁵ / 88.8 | 64.5¹⁶ / 64.2¹⁶ | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 52 / 54.3 | 60.6 / 60.6 | n/a / n/a | n/a / n/a |
-| java-jooq | default | 131 / 136 | 249 / 248 | n/a / n/a | n/a / n/a |
-| java-jooq | tuned | 126 / 129 | 221 / 222 | n/a / n/a | n/a / n/a |
-| java-hibernate | default | 69.1¹⁵ / 63 | 263 / 267 | n/a / n/a | n/a / n/a |
-| java-hibernate | tuned | 56.7¹⁶ / 55.9 | 234 / 127¹⁶ | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | default | 87.4 / 90.5 | 63.9¹⁶ / 64.7¹⁶ | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 48.2³² / 48.5³² | 59.2³² / 60³² | n/a³² / n/a³² | n/a³² / n/a³² |
+| java-jooq | default | 132 / 133 | 184¹⁶ / 175¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
+| java-jooq | tuned | 122¹⁵˒¹⁶ / 123¹⁵ | 221¹⁵ / 222¹⁵ | n/a / n/a | n/a / n/a |
+| java-hibernate | default | 65.4 / 65.1 | 192¹⁶ / 194¹⁶ | n/a / n/a | n/a / n/a |
+| java-hibernate | tuned | 56.9¹⁶ / 57¹⁵ | 131¹⁶ / 128¹⁶ | n/a / n/a | n/a / n/a |
 | go-sqlx | default | 86.8 / 86.7 | 127 / 129 | n/a / n/a | n/a / n/a |
 | go-sqlx | tuned | 87.2 / 87.3 | 131 / 130 | n/a / n/a | n/a / n/a |
 | go-gorm | default | 151 / 150 | 222 / 224 | n/a / n/a | n/a / n/a |
 | go-gorm | tuned | 136 / 135 | 207 / 206 | n/a / n/a | n/a / n/a |
-| node-knex | default | 38.8 / 39.8 | 132 / 137 | n/a / n/a | n/a / n/a |
-| node-drizzle | default | 91.4¹⁵ / 90.4 | 287 / 288 | n/a / n/a | n/a / n/a |
-| node-drizzle | tuned | 91.2¹⁵ / 91.3¹⁵ | 288 / 288 | n/a / n/a | n/a / n/a |
-| node-typeorm | default | 125¹⁶ / 125¹⁶ | 260 / 263 | n/a / n/a | n/a / n/a |
-| node-typeorm | tuned | 159 / 159 | 304 / 286 | n/a / n/a | n/a / n/a |
-| node-sequelize | default | 278 / 275 | 462¹⁵˒¹⁶ / 460¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
-| node-sequelize | tuned | 93.7 / 94.7 | 303¹⁵ / 317¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
-| node-prisma | default | 370¹⁶ / 373¹⁶ | 893¹⁶ / 854¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
-| node-prisma | tuned | 391¹⁶ / 381¹⁶ | 900¹⁵˒¹⁶ / 865¹⁶ | n/a / n/a | n/a / n/a |
-| dotnet-dapper | default | 111 / 111 | 217 / 216 | n/a / n/a | n/a / n/a |
-| dotnet-dapper | tuned | 108 / 107 | 159 / 159 | n/a / n/a | n/a / n/a |
-| dotnet-efcore | default | 196 / 196 | 316¹⁵ / 318¹⁵ | n/a / n/a | n/a / n/a |
-| dotnet-efcore | tuned | 108 / 108 | 84.1¹⁶ / 85.1¹⁶ | n/a / n/a | n/a / n/a |
+| node-knex | default | 35.5¹⁶ / 36.3¹⁶ | 129¹⁶ / 128 | n/a / n/a | n/a / n/a |
+| node-drizzle | default | 91.5 / 91.5 | 288 / 285 | n/a / n/a | n/a / n/a |
+| node-drizzle | tuned | 91.3 / 91.1 | 286 / 287 | n/a / n/a | n/a / n/a |
+| node-typeorm | default | 118¹⁶ / 123¹⁶ | 278¹⁶ / 281¹⁶ | n/a / n/a | n/a / n/a |
+| node-typeorm | tuned | 156 / 154 | 304¹⁶ / 303¹⁶ | n/a / n/a | n/a / n/a |
+| node-sequelize | default | 275¹⁶ / 275¹⁵˒¹⁶ | 499¹⁵˒¹⁶ / 540¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
+| node-sequelize | tuned | 89.9 / 93 | 283¹⁵˒¹⁶ / 277¹⁵˒¹⁶ | n/a / n/a | n/a / n/a |
+| node-prisma | default | 389¹⁶ / 379¹⁶ | 875¹⁶ / 896¹⁶ | n/a / n/a | n/a / n/a |
+| node-prisma | tuned | 388¹⁶ / 365¹⁶ | 888¹⁶ / 875¹⁶ | n/a / n/a | n/a / n/a |
+| dotnet-dapper | default | 45¹⁵˒¹⁶ / 28.1¹⁶ | 97.5¹⁶ / 97.7¹⁶ | n/a / n/a | n/a / n/a |
+| dotnet-dapper | tuned | 37.6¹⁵˒¹⁶ / 37.8¹⁵˒¹⁶ | 41.3 / 42.2 | n/a / n/a | n/a / n/a |
+| dotnet-efcore | default | 52.7¹⁶ / 52.4¹⁶ | 132¹⁶ / 128¹⁶ | n/a / n/a | n/a / n/a |
+| dotnet-efcore | tuned | 24.6¹⁵˒¹⁶ / 24.9¹⁵˒¹⁶ | 84¹⁶ / 85.6¹⁶ | n/a / n/a | n/a / n/a |
 | php-dbal | default | 70.1 / 70 | 124 / 123 | n/a / n/a | n/a / n/a |
 | php-dbal | tuned | 56.9 / 56.6 | 102 / 101 | n/a / n/a | n/a / n/a |
 | php-doctrine-orm | default | 329 / 328 | 640 / 637 | n/a / n/a | n/a / n/a |
 | php-doctrine-orm | tuned | 164 / 162 | 432 / 432 | n/a / n/a | n/a / n/a |
 | php-eloquent | default | 709 / 708 | 802 / 798 | n/a / n/a | n/a / n/a |
 | php-eloquent | tuned | 66.6 / 67 | 140 / 139 | n/a / n/a | n/a / n/a |
-| rb-sequel | default | 167 / 167 | 317 / 324 | n/a / n/a | n/a / n/a |
-| rb-sequel | tuned | 93.8 / 94 | 246 / 247 | n/a / n/a | n/a / n/a |
-| rb-activerecord | default | 285 / 281 | 562¹⁶ / 564 | n/a / n/a | n/a / n/a |
-| rb-activerecord | tuned | 81.4 / 81.8 | 313 / 296¹⁵ | n/a / n/a | n/a / n/a |
+| rb-sequel | default | 170 / 171 | 324¹⁶ / 326¹⁶ | n/a / n/a | n/a / n/a |
+| rb-sequel | tuned | 90.1 / 90 | 242¹⁶ / 243¹⁶ | n/a / n/a | n/a / n/a |
+| rb-activerecord | default | 281 / 280 | 556¹⁶ / 544¹⁶ | n/a / n/a | n/a / n/a |
+| rb-activerecord | tuned | 78.5 / 78.4 | 323 / 310 | n/a / n/a | n/a / n/a |
 | rust-diesel | default | n/a / n/a | n/a / n/a | 22.9 / 22.8 | 53.7 / 53.7 |
 | rust-diesel | tuned | n/a / n/a | n/a / n/a | 23 / 22.8 | 53.1 / 53.7 |
 | rust-seaorm | default | n/a / n/a | n/a / n/a | 38.3 / 38.2 | 145 / 144 |
@@ -511,6 +522,7 @@ open their own connections.
 
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
 
 ### T5 — client CPU, ns/KB (Percona / MariaDB)
 
@@ -522,41 +534,41 @@ open their own connections.
 | py-sqlalchemy-orm | tuned | 353⁵ / 358 | 481⁵ / 492 | 256 / 261 | 492⁵ / 493 | 378 / 383 | 945⁵ / 932 | 740 / 738 | 483⁵ / 381 | 269 / 267 | 3,925⁵ / 4,380 |
 | py-django-orm | default | 374⁵ / 379 | 500⁵ / 513 | 276 / 279 | 613⁵ / 615 | 514 / 505 | 2,656⁵ / 2,908 | 2,730 / 2,736 | 610⁵ / 626 | 519 / 515 | 4,237⁵ / 4,529 |
 | py-django-orm | tuned | 351⁵ / 359 | 481⁵ / 492 | 256 / 259 | 485⁵ / 478 | 370 / 366 | 762⁵ / 800 | 606 / 606 | 380⁵ / 367 | 256 / 252 | 4,033⁵ / 4,423 |
-| java-jdbctemplate | default | 477⁵˒¹⁵˒¹⁶ / 496¹⁵˒¹⁶ | 647⁵˒¹⁵ / 526¹⁵ | 344¹⁵˒¹⁶ / 291¹⁵˒¹⁶ | 548⁵ / 472 | 460¹⁵ / 339¹⁵ | 764⁵˒¹⁵˒¹⁶ / 1,723¹⁵ | 1,463¹⁵˒¹⁶ / 696¹⁵˒¹⁶ | 411⁵ / 389¹⁵ | 385¹⁶ / 388¹⁵˒¹⁶ | n/a⁵ / n/a |
-| java-jdbctemplate | tuned | 169⁵ / 172 | 387⁵ / 416 | 162 / 166 | 329⁵ / 316¹⁵ | 303¹⁵ / 295 | 632⁵˒¹⁵ / 506¹⁵˒¹⁶ | 781¹⁵˒¹⁶ / 534¹⁵˒¹⁶ | 290⁵˒¹⁵ / 253¹⁵ | 257¹⁵˒¹⁶ / 241¹⁵˒¹⁶ | n/a⁵ / n/a |
-| java-jooq | default | 400⁵˒¹⁵˒¹⁶ / 292¹⁵ | 588⁵˒¹⁵ / 530¹⁵ | 338¹⁵˒¹⁶ / 370¹⁵˒¹⁶ | 390⁵˒¹⁵˒¹⁶ / 521¹⁵ | 498¹⁵˒¹⁶ / 405¹⁵˒¹⁶ | 1,065⁵˒¹⁵˒¹⁶ / 1,886¹⁵˒¹⁶ | 2,177¹⁵˒¹⁶ / 1,733¹⁵˒¹⁶ | 438⁵˒¹⁵˒¹⁶ / 463¹⁵˒¹⁶ | 423¹⁵˒¹⁶ / 462¹⁵˒¹⁶ | n/a⁵ / n/a |
-| java-jooq | tuned | 321⁵˒¹⁵˒¹⁶ / 290 | 697⁵˒¹⁵ / 533¹⁵ | 288 / 385¹⁵˒¹⁶ | 551⁵˒¹⁵ / 523 | 526¹⁵ / 525 | 979⁵˒¹⁵˒¹⁶ / 1,046¹⁵˒¹⁶ | 2,082¹⁵ / 2,064¹⁵˒¹⁶ | 529⁵ / 434¹⁵˒¹⁶ | 304¹⁶ / 308¹⁵˒¹⁶ | n/a⁵ / n/a |
-| java-hibernate | default | 361⁵˒¹⁵˒¹⁶ / 262¹⁵˒¹⁶ | 514⁵˒¹⁵ / 535¹⁵ | 394¹⁵˒¹⁶ / 440¹⁵˒¹⁶ | 487⁵˒¹⁵ / 501 | 480¹⁵ / 496 | 772⁵˒¹⁵˒¹⁶ / 755¹⁵˒¹⁶ | 730¹⁵˒¹⁶ / 896¹⁵˒¹⁶ | 450⁵ / 421 | 413 / 417¹⁵ | n/a⁵ / n/a |
-| java-hibernate | tuned | 355⁵˒¹⁵˒¹⁶ / 409¹⁵ | 613⁵˒¹⁵˒¹⁶ / 607¹⁵ | 428¹⁵˒¹⁶ / 484¹⁵˒¹⁶ | 515⁵˒¹⁵ / 492¹⁵ | 481¹⁵ / 491 | 1,020⁵˒¹⁵˒¹⁶ / 1,944¹⁵ | 1,783¹⁵˒¹⁶ / 1,922 | 452⁵ / 433¹⁵ | 453¹⁵ / 411¹⁵ | n/a⁵ / n/a |
+| java-jdbctemplate | default | 471⁵˒¹⁵˒¹⁶ / 519¹⁵˒¹⁶ | 693⁵˒¹⁵˒¹⁶ / 685¹⁵˒¹⁶ | 436¹⁵˒¹⁶ / 478¹⁵˒¹⁶ | 323⁵˒¹⁶˒⁴⁰ / 322¹⁶˒⁴⁰ | 319¹⁶˒⁴⁰ / 316¹⁶˒⁴⁰ | 520⁵˒¹⁵˒¹⁶˒⁴⁰ / 589¹⁶˒⁴⁰ | 1,407¹⁵˒¹⁶˒⁴⁰ / 1,350¹⁵˒¹⁶˒⁴⁰ | 273⁵˒¹⁶˒⁴⁰ / 276¹⁶˒⁴⁰ | 279¹⁶˒⁴⁰ / 278¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-jdbctemplate | tuned | 170⁵˒³² / 173³² | 381⁵˒³² / 415³² | 160³² / 166³² | 300⁵˒¹⁶˒³²˒⁴⁰ / 284¹⁶˒³²˒⁴⁰ | 274¹⁶˒³²˒⁴⁰ / 272¹⁶˒³²˒⁴⁰ | 444⁵˒¹⁶˒³²˒⁴⁰ / 462¹⁶˒³²˒⁴⁰ | 485¹⁵˒¹⁶˒³²˒⁴⁰ / 435¹⁶˒³²˒⁴⁰ | 251⁵˒¹⁶˒³²˒⁴⁰ / 229¹⁶˒³²˒⁴⁰ | 217¹⁶˒³²˒⁴⁰ / 222¹⁶˒³²˒⁴⁰ | n/a⁵˒³² / n/a³² |
+| java-jooq | default | 431⁵˒¹⁵˒¹⁶ / 469¹⁵˒¹⁶ | 753⁵˒¹⁶ / 779¹⁵˒¹⁶ | 435¹⁵˒¹⁶ / 409¹⁵˒¹⁶ | 361⁵˒¹⁶˒⁴⁰ / 375¹⁶˒⁴⁰ | 358¹⁶˒⁴⁰ / 356¹⁶˒⁴⁰ | 879⁵˒¹⁶˒⁴⁰ / 1,301¹⁵˒¹⁶˒⁴⁰ | 1,199¹⁵˒¹⁶˒⁴⁰ / 1,442¹⁵˒¹⁶˒⁴⁰ | 312⁵˒¹⁶˒⁴⁰ / 334¹⁶˒⁴⁰ | 319¹⁵˒¹⁶˒⁴⁰ / 325¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-jooq | tuned | 427⁵˒¹⁵˒¹⁶ / 496¹⁵˒¹⁶ | 621⁵˒¹⁵˒¹⁶ / 888¹⁵˒¹⁶ | 448¹⁵˒¹⁶ / 417¹⁵˒¹⁶ | 356⁵˒¹⁶˒⁴⁰ / 360¹⁶˒⁴⁰ | 345¹⁶˒⁴⁰ / 342¹⁶˒⁴⁰ | 719⁵˒¹⁵˒¹⁶˒⁴⁰ / 814¹⁶˒⁴⁰ | 780¹⁶˒⁴⁰ / 760¹⁶˒⁴⁰ | 311⁵˒¹⁶˒⁴⁰ / 320¹⁶˒⁴⁰ | 286¹⁶˒⁴⁰ / 302¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | default | 435⁵˒¹⁵˒¹⁶ / 421¹⁵˒¹⁶ | 620⁵˒¹⁵˒¹⁶ / 738¹⁵ | 414¹⁵˒¹⁶ / 402¹⁵˒¹⁶ | 347⁵˒¹⁶˒⁴⁰ / 356¹⁶˒⁴⁰ | 345¹⁶˒⁴⁰ / 339¹⁶˒⁴⁰ | 671⁵˒¹⁶˒⁴⁰ / 815¹⁵˒¹⁶˒⁴⁰ | 782¹⁵˒¹⁶˒⁴⁰ / 799¹⁵˒¹⁶˒⁴⁰ | 298⁵˒¹⁶˒⁴⁰ / 312¹⁶˒⁴⁰ | 286¹⁶˒⁴⁰ / 297¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | tuned | 436⁵˒¹⁵˒¹⁶ / 434¹⁵˒¹⁶ | 686⁵˒¹⁵˒¹⁶ / 752¹⁵˒¹⁶ | 402¹⁵˒¹⁶ / 398¹⁵˒¹⁶ | 338⁵˒¹⁶˒⁴⁰ / 336¹⁶˒⁴⁰ | 328¹⁶˒⁴⁰ / 326¹⁶˒⁴⁰ | 659⁵˒¹⁵˒¹⁶˒⁴⁰ / 629¹⁶˒⁴⁰ | 647¹⁶˒⁴⁰ / 639¹⁵˒¹⁶˒⁴⁰ | 288⁵˒¹⁶˒⁴⁰ / 293¹⁶˒⁴⁰ | 281¹⁶˒⁴⁰ / 282¹⁶˒⁴⁰ | n/a⁵ / n/a |
 | go-sqlx | default | 244⁵ / 189 | 426⁵ / 375 | 196 / 192 | 482⁵ / 301 | 306 / 306 | 698⁵ / 689 | 694 / 699 | 368⁵ / 238 | 241 / 237 | 14,638⁵ / 16,088 |
 | go-sqlx | tuned | 251⁵ / 189 | 436⁵ / 371 | 196 / 194 | 478⁵ / 301 | 307 / 302 | 696⁵ / 692 | 694 / 701 | 367⁵ / 235 | 228 / 236 | 14,684⁵ / 16,084 |
 | go-gorm | default | 248⁵ / 189 | 424⁵ / 371 | 199 / 194 | 486⁵ / 308 | 314 / 309 | 715⁵ / 713 | 715 / 725 | 370⁵ / 228 | 231 / 231 | 14,564⁵ / 16,077 |
 | go-gorm | tuned | 245⁵ / 193 | 429⁵ / 367 | 196 / 194 | 495⁵ / 308 | 309 / 307 | 723⁵ / 708 | 716 / 720 | 383⁵ / 246 | 245 / 242 | 14,672⁵ / 16,078 |
-| node-knex | default | 454⁵ / 460 | 614⁵ / 614 | 472 / 464 | 544⁵ / 439¹⁶ | 615 / 600 | 582⁵ / 562¹⁵ | 451¹⁶ / 446¹⁶ | 409⁵˒¹⁶ / 380¹⁵ | 588¹⁶ / 584¹⁵ | 2,320⁵ / 2,363 |
-| node-drizzle | default | 460⁵ / 466 | 617⁵ / 617 | 498 / 498 | 587⁵˒¹⁵˒¹⁶ / 432 | 666 / 650 | 717⁵˒¹⁵ / 658¹⁵ | 487¹⁵ / 484 | 397⁵˒¹⁵˒¹⁶ / 371 | 623 / 636 | 2,396⁵ / 2,406 |
-| node-drizzle | tuned | 457⁵ / 463 | 623⁵ / 618 | 486 / 483 | 577⁵˒¹⁵ / 435 | 682 / 660 | 656⁵˒¹⁵ / 646¹⁵ | 588¹⁵ / 587¹⁵ | 409⁵˒¹⁵˒¹⁶ / 383 | 637¹⁵ / 640¹⁵ | 2,330⁵ / 2,432 |
-| node-typeorm | default | 460⁵ / 459 | 619⁵ / 618 | 513 / 520 | 517⁵˒¹⁵ / 448 | 629 / 622 | 618⁵˒¹⁵ / 566¹⁵˒¹⁶ | 442¹⁵ / 455¹⁵ | 412⁵ / 390 | 623¹⁶ / 618¹⁵ | 2,349⁵ / 2,351 |
-| node-typeorm | tuned | 463⁵ / 460 | 624⁵ / 616 | 514 / 529 | 484⁵˒¹⁶ / 448 | 647 / 644 | 615⁵ / 564 | 487¹⁵ / 437¹⁶ | 411⁵ / 390¹⁵ | 607¹⁵ / 620¹⁶ | 2,349⁵ / 2,361 |
-| node-sequelize | default | 493⁵ / 492 | 642⁵ / 646 | 563 / 569 | 669⁵˒¹⁵ / 573¹⁵ | 889 / 883 | 1,820⁵ / 1,949 | 1,807¹⁵ / 2,069 | 562⁵˒¹⁵˒¹⁶ / 531 | 884¹⁵ / 827¹⁶ | 2,509⁵ / 2,494 |
-| node-sequelize | tuned | 470⁵ / 478 | 635⁵ / 633 | 543 / 549 | 520⁵˒¹⁵˒¹⁶ / 456 | 707 / 682 | 740⁵ / 753¹⁵ | 541¹⁵ / 520¹⁵ | 428⁵ / 392 | 730¹⁶ / 671¹⁶ | 2,407⁵ / 2,375 |
-| node-prisma | default | 464⁵ / 474 | 631⁵ / 627 | 1,358 / 1,347 | 806⁵ / 761 | 1,472 / 1,495 | 1,353⁵˒¹⁵˒¹⁶ / 1,444¹⁶ | 3,038¹⁵˒¹⁶ / 2,448¹⁵˒¹⁶ | 752⁵ / 769 | 1,581 / 1,582 | 2,714⁵ / 2,671 |
-| node-prisma | tuned | 472⁵ / 472 | 629⁵ / 622 | 1,391 / 1,350 | 805⁵ / 765 | 1,479 / 1,489 | 1,313⁵˒¹⁶ / 1,416¹⁶ | 2,889¹⁵˒¹⁶ / 2,876¹⁵˒¹⁶ | 747⁵ / 754 | 1,577 / 1,585 | 2,718⁵ / 2,666 |
-| dotnet-dapper | default | 246⁵˒¹⁶ / 299¹⁵ | 412⁵ / 423¹⁵ | 213 / 220¹⁵ | 848⁵ / 789 | 435 / 433 | 1,248⁵ / 1,235 | 1,107 / 1,110 | 602⁵ / 582 | 398 / 386 | n/a⁵ / n/a |
-| dotnet-dapper | tuned | 247⁵ / 292¹⁵ | 401⁵ / 418¹⁵ | 215¹⁵ / 187¹⁵ | 848⁵ / 795 | 432 / 434 | 1,244⁵ / 1,237 | 1,114 / 1,105 | 608⁵ / 577 | 383 / 383 | n/a⁵ / n/a |
-| dotnet-efcore | default | 255⁵ / 325¹⁵ | 410⁵ / 579 | 193¹⁵ / 217¹⁵ | 954⁵ / 878 | 513 / 496 | 1,502⁵ / 1,514 | 1,373 / 1,384 | 709⁵ / 678 | 489 / 487 | n/a⁵ / n/a |
-| dotnet-efcore | tuned | 261⁵ / 350 | 422⁵ / 581 | 227¹⁵ / 234¹⁵ | 963⁵ / 876 | 514 / 514 | 1,501⁵ / 1,494 | 1,370 / 1,383 | 755⁵ / 679 | 491 / 484 | n/a⁵ / n/a |
-| php-dbal | default | 730⁵ / 719 | 894⁵ / 870 | 771 / 725 | 778⁵ / 763 | 791 / 781 | 578⁵ / 599 | 597 / 607 | 486⁵ / 388 | 388 / 390 | n/a⁵ / n/a |
-| php-dbal | tuned | 730⁵ / 728 | 895⁵ / 865 | 770 / 728 | 774⁵ / 777 | 789 / 772 | 579⁵ / 598 | 599 / 601 | 487⁵ / 387 | 389 / 386 | n/a⁵ / n/a |
-| php-doctrine-orm | default | 744⁵ / 731 | 901⁵ / 871 | 770 / 729 | 770⁵ / 752 | 792 / 768 | 608⁵ / 628 | 632 / 629 | 486⁵ / 394 | 405 / 408 | n/a⁵ / n/a |
-| php-doctrine-orm | tuned | 745⁵ / 733 | 898⁵ / 863 | 775 / 724 | 783⁵ / 760 | 771 / 753 | 605⁵ / 629 | 629 / 628 | 476⁵ / 393 | 402 / 396 | n/a⁵ / n/a |
-| php-eloquent | default | 700⁵ / 713 | 851⁵ / 856 | 754 / 712 | 658⁵ / 669 | 670 / 663 | 665⁵ / 703 | 701 / 702 | 516⁵ / 407 | 411 / 408 | n/a⁵ / n/a |
-| php-eloquent | tuned | 693⁵ / 713 | 846⁵ / 858 | 756 / 713 | 661⁵ / 666 | 669 / 667 | 666⁵ / 697 | 704 / 702 | 521⁵ / 404 | 408 / 408 | n/a⁵ / n/a |
-| rb-sequel | default | 742⁵ / 797 | 1,127⁵ / 1,126 | 788 / 765 | 874⁵ / 903 | 925 / 923 | 1,480⁵ / 1,541 | 1,609 / 1,530 | 860⁵ / 871 | 897 / 874 | 2,802⁵ / 3,030 |
-| rb-sequel | tuned | 549⁵ / 580 | 717⁵ / 740 | 575 / 574 | 608⁵ / 606 | 608 / 610 | 967⁵ / 986 | 966 / 973 | 588⁵ / 594 | 585 / 593 | 2,479⁵ / 2,563 |
-| rb-activerecord | default | 866⁵˒¹⁵ / 847 | 1,256⁵˒¹⁵ / 1,227 | 830¹⁵ / 871 | 913⁵ / 941 | 945 / 921 | 1,874⁵ / 2,007 | 1,930 / 1,824 | 850⁵ / 892 | 879 / 875 | 3,457⁵ / 3,741 |
-| rb-activerecord | tuned | 594⁵ / 606 | 765⁵ / 777 | 590 / 601 | 587⁵ / 585 | 574 / 573 | 969⁵ / 1,011 | 935 / 936 | 587⁵ / 584 | 574 / 572 | 2,665⁵ / 2,866 |
-| rust-diesel | default | 660⁵ / 714 | 1,080⁵ / 1,105 | 743 / 713 | 468⁵ / 497 | 512 / 493 | 585⁵ / 609 | 646 / 614 | 395⁵ / 402 | 432 / 402 | 4,724⁵ / 5,149 |
-| rust-diesel | tuned | 383⁵ / 418 | 524⁵ / 555 | 373 / 400 | 208⁵ / 199 | 178 / 179 | 293⁵ / 299 | 269 / 268 | 189⁵ / 181 | 155 / 161 | 4,413⁵ / 4,791 |
+| node-knex | default | 454⁵ / 463 | 613⁵ / 610 | 473 / 464 | 550⁵˒¹⁶ / 429¹⁶ | 598 / 602¹⁶ | 540⁵˒¹⁶ / 556¹⁶ | 437 / 442¹⁶ | 402⁵˒¹⁶ / 370¹⁶ | 563¹⁶ / 564 | 2,355⁵ / 2,377 |
+| node-drizzle | default | 463⁵ / 463 | 612⁵ / 614 | 506 / 494 | 565⁵˒¹⁶ / 426¹⁶ | 674 / 655 | 608⁵˒¹⁵˒¹⁶ / 630 | 488¹⁵˒¹⁶ / 482¹⁶ | 403⁵˒¹⁶ / 382¹⁵˒¹⁶ | 634¹⁶ / 632¹⁶ | 2,408⁵ / 2,427 |
+| node-drizzle | tuned | 458⁵ / 476 | 612⁵ / 615 | 503 / 504 | 575⁵˒¹⁵˒¹⁶ / 424¹⁶ | 675 / 647¹⁶ | 601⁵˒¹⁵ / 644¹⁶ | 489¹⁵ / 480¹⁵˒¹⁶ | 407⁵˒¹⁶ / 364¹⁶ | 644¹⁵˒¹⁶ / 645¹⁵˒¹⁶ | 2,369⁵ / 2,432 |
+| node-typeorm | default | 464⁵ / 468 | 622⁵ / 613 | 537 / 536 | 496⁵˒¹⁶ / 434¹⁵˒¹⁶ | 636 / 613¹⁶ | 544⁵˒¹⁶ / 552 | 442¹⁵˒¹⁶ / 440¹⁶ | 401⁵˒¹⁶ / 370¹⁶ | 597¹⁶ / 592¹⁶ | 2,351⁵ / 2,348 |
+| node-typeorm | tuned | 465⁵ / 468 | 619⁵ / 611 | 537 / 523 | 487⁵˒¹⁵˒¹⁶ / 433¹⁶ | 619 / 629¹⁶ | 541⁵ / 550¹⁶ | 439¹⁶ / 431¹⁵˒¹⁶ | 398⁵˒¹⁶ / 380¹⁶ | 605¹⁶ / 597¹⁶ | 2,370⁵ / 2,355 |
+| node-sequelize | default | 495⁵ / 496 | 637⁵ / 648 | 571 / 567 | 648⁵˒¹⁵˒¹⁶ / 552¹⁶ | 854¹⁶ / 894¹⁵ | 1,788⁵ / 1,832 | 1,890 / 1,771 | 601⁵˒¹⁵ / 533¹⁵˒¹⁶ | 911¹⁶ / 869¹⁵˒¹⁶ | 2,495⁵ / 2,505 |
+| node-sequelize | tuned | 473⁵ / 483 | 636⁵ / 630 | 571 / 568 | 501⁵˒¹⁶ / 463¹⁵˒¹⁶ | 706¹⁶ / 688¹⁶ | 611⁵˒¹⁶ / 745¹⁵ | 518¹⁵ / 504¹⁵ | 424⁵˒¹⁵˒¹⁶ / 390 | 705¹⁶ / 668¹⁵˒¹⁶ | 2,339⁵ / 2,393 |
+| node-prisma | default | 465⁵ / 478 | 626⁵ / 627 | 1,359 / 1,364 | 799⁵ / 747 | 1,545 / 1,494 | 1,302⁵˒¹⁵˒¹⁶ / 1,432¹⁶ | 3,082¹⁵˒¹⁶ / 2,848¹⁵˒¹⁶ | 770⁵ / 763¹⁶ | 1,609 / 1,580 | 2,719⁵ / 2,681 |
+| node-prisma | tuned | 464⁵ / 481 | 624⁵ / 621 | 1,365 / 1,354 | 804⁵ / 755 | 1,546 / 1,494 | 1,350⁵˒¹⁵˒¹⁶ / 1,439¹⁶ | 3,057¹⁵˒¹⁶ / 2,354¹⁵˒¹⁶ | 754⁵ / 743 | 1,596 / 1,582 | 2,718⁵ / 2,670 |
+| dotnet-dapper | default | 244⁵˒¹⁶ / 241¹⁶ | 410⁵˒¹⁶ / 416¹⁶ | 175¹⁶ / 182¹⁶ | 616⁵˒¹⁶ / 583 | 430¹⁶ / 429¹⁵˒¹⁶ | 1,570⁵ / 1,224 | 1,097 / 1,085 | 465⁵˒¹⁶ / 624¹⁵˒¹⁶ | 372¹⁵˒¹⁶ / 355¹⁶ | n/a⁵ / n/a |
+| dotnet-dapper | tuned | 243⁵˒¹⁶ / 235¹⁶ | 405⁵˒¹⁶ / 418¹⁶ | 178¹⁶ / 181¹⁶ | 641⁵˒¹⁶ / 603¹⁶ | 394¹⁶ / 423¹⁶ | 1,573⁵ / 1,227 | 1,091 / 1,091 | 454⁵˒¹⁶ / 625¹⁵˒¹⁶ | 378¹⁶ / 367¹⁵˒¹⁶ | n/a⁵ / n/a |
+| dotnet-efcore | default | 252⁵˒¹⁶ / 263¹⁶ | 417⁵˒¹⁶ / 440¹⁶ | 190¹⁶ / 192¹⁶ | 731⁵˒¹⁶ / 810¹⁶ | 380¹⁶ / 364¹⁶ | 1,905⁵ / 1,485 | 1,366 / 1,382 | 564⁵˒¹⁵˒¹⁶ / 664¹⁵˒¹⁶ | 381¹⁶ / 355¹⁶ | n/a⁵ / n/a |
+| dotnet-efcore | tuned | 253⁵˒¹⁶ / 260¹⁶ | 416⁵˒¹⁶ / 436¹⁶ | 189¹⁶ / 188¹⁶ | 674⁵˒¹⁶ / 854¹⁶ | 371¹⁶ / 363¹⁶ | 1,909⁵ / 1,486 | 1,372 / 1,361 | 548⁵˒¹⁶ / 750¹⁶ | 385¹⁵˒¹⁶ / 355¹⁶ | n/a⁵ / n/a |
+| php-dbal | default | 730⁵ / 719 | 894⁵ / 870 | 771 / 725 | 778⁵ / 763 | 791 / 781 | 578⁵ / 599 | 597 / 607 | 486⁵˒⁴¹ / 388⁴¹ | 388⁴¹ / 390⁴¹ | n/a⁵ / n/a |
+| php-dbal | tuned | 730⁵ / 728 | 895⁵ / 865 | 770 / 728 | 774⁵ / 777 | 789 / 772 | 579⁵ / 598 | 599 / 601 | 487⁵˒⁴¹ / 387⁴¹ | 389⁴¹ / 386⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | default | 744⁵ / 731 | 901⁵ / 871 | 770 / 729 | 770⁵ / 752 | 792 / 768 | 608⁵ / 628 | 632 / 629 | 486⁵˒⁴¹ / 394⁴¹ | 405⁴¹ / 408⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | tuned | 745⁵ / 733 | 898⁵ / 863 | 775 / 724 | 783⁵ / 760 | 771 / 753 | 605⁵ / 629 | 629 / 628 | 476⁵˒⁴¹ / 393⁴¹ | 402⁴¹ / 396⁴¹ | n/a⁵ / n/a |
+| php-eloquent | default | 700⁵ / 713 | 851⁵ / 856 | 754 / 712 | 658⁵ / 669 | 670 / 663 | 665⁵ / 703 | 701 / 702 | 516⁵˒⁴¹ / 407⁴¹ | 411⁴¹ / 408⁴¹ | n/a⁵ / n/a |
+| php-eloquent | tuned | 693⁵ / 713 | 846⁵ / 858 | 756 / 713 | 661⁵ / 666 | 669 / 667 | 666⁵ / 697 | 704 / 702 | 521⁵˒⁴¹ / 404⁴¹ | 408⁴¹ / 408⁴¹ | n/a⁵ / n/a |
+| rb-sequel | default | 735⁵˒¹⁶ / 769 | 1,132⁵˒¹⁶ / 1,127 | 788¹⁶ / 770 | 876⁵ / 914 | 934 / 926 | 1,484⁵ / 1,540 | 1,622 / 1,540 | 851⁵˒¹⁶ / 884 | 899 / 883 | 2,796⁵ / 2,988 |
+| rb-sequel | tuned | 547⁵˒¹⁶ / 569 | 729⁵˒¹⁶ / 735 | 572 / 585 | 610⁵ / 610 | 611 / 614 | 965⁵ / 1,000¹⁶ | 972 / 977 | 601⁵ / 603 | 595 / 596 | 2,466⁵ / 2,558 |
+| rb-activerecord | default | 920⁵˒¹⁵˒¹⁶ / 814 | 1,256⁵˒¹⁶ / 1,194 | 930¹⁶ / 948¹⁵ | 918⁵ / 952 | 966 / 936 | 1,915⁵ / 2,016 | 1,922 / 1,836 | 869⁵ / 908 | 895 / 868 | 3,469⁵ / 3,800¹⁶ |
+| rb-activerecord | tuned | 593⁵˒¹⁶ / 598 | 767⁵˒¹⁶ / 786 | 600 / 597 | 587⁵ / 588 | 577 / 580 | 967⁵˒¹⁶ / 1,013¹⁶ | 913¹⁶ / 950¹⁶ | 589⁵ / 588 | 573 / 573 | 2,705⁵ / 2,863 |
+| rust-diesel | default | 660⁵˒³⁷ / 714³⁷ | 1,080⁵˒³⁷ / 1,105³⁷ | 743³⁷ / 713³⁷ | 468⁵˒³⁷ / 497³⁷ | 512³⁷ / 493³⁷ | 585⁵˒³⁷ / 609³⁷ | 646³⁷ / 614³⁷ | 395⁵˒³⁷ / 402³⁷ | 432³⁷ / 402³⁷ | 4,724⁵˒³⁷ / 5,149³⁷ |
+| rust-diesel | tuned | 383⁵˒³⁷ / 418³⁷ | 524⁵˒³⁷ / 555³⁷ | 373³⁷ / 400³⁷ | 208⁵˒³⁷ / 199³⁷ | 178³⁷ / 179³⁷ | 293⁵˒³⁷ / 299³⁷ | 269³⁷ / 268³⁷ | 189⁵˒³⁷ / 181³⁷ | 155³⁷ / 161³⁷ | 4,413⁵˒³⁷ / 4,791³⁷ |
 | rust-seaorm | default | n/a⁵˒¹⁷ / 269¹⁵˒¹⁷ | n/a⁵˒¹⁷ / 584¹⁷ | 256¹⁷ / 255¹⁷ | n/a⁵˒¹⁷ / 289¹⁷ | 267¹⁷ / 267¹⁷ | n/a⁵˒¹⁷ / 740¹⁷ | 693¹⁷ / 698¹⁷ | n/a⁵˒¹⁷ / 231¹⁷ | 207¹⁷ / 206¹⁷ | n/a⁵˒¹⁷ / 5,113¹⁷ |
 | rust-seaorm | tuned | n/a⁵˒¹⁷ / 286¹⁷ | n/a⁵˒¹⁷ / 594¹⁵˒¹⁷ | 275¹⁵˒¹⁷ / 281¹⁷ | n/a⁵˒¹⁷ / 275¹⁷ | 255¹⁷ / 254¹⁷ | n/a⁵˒¹⁷ / 613¹⁷ | 614¹⁷ / 619¹⁷ | n/a⁵˒¹⁷ / 208¹⁷ | 190¹⁷ / 189¹⁷ | n/a⁵˒¹⁷ / 4,994¹⁷ |
 
@@ -564,6 +576,10 @@ open their own connections.
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁷ **SeaORM and MySQL JSON columns.** SeaORM 2.0.4 cannot read a MySQL JSON column into a String (sqlx reports mismatched types); it only maps JSON to Json, which parses every value. The text-read doc cells are therefore n/a on Percona; on MariaDB JSON is LONGTEXT and works. t_blob is mapped as two entities (doc / doc_bin) so the default model can be loaded at all.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁷ **Diesel uses the binary protocol.** Diesel reads through server-side prepared statements (binary protocol); the text-protocol drivers it is compared with do different work. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
+⁴¹ **Frameworks read with fetchAll().** Doctrine and Eloquent read the whole result with one fetchAll() inside PDO's C code; the driver runner calls fetch() from PHP once per row, which costs more when a result has many small values. A cheaper PDO API, not lower framework overhead. (Validation report: reports/validation.md.)  
 
 ### T6 — client CPU, µs/1000-row stmt (Percona / MariaDB)
 
@@ -576,9 +592,9 @@ open their own connections.
 | py-django-orm | default | 8,014 / 7,929 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 8,028 / 7,953 | n/a / n/a | n/a / n/a |
 | java-jdbctemplate | default | 5,661 / 5,563 | 779 / 814 | n/a / n/a |
-| java-jdbctemplate | tuned | 1,488 / 1,451 | 1,295 / 1,201 | n/a / n/a |
+| java-jdbctemplate | tuned | 1,488 / 1,451 | 1,295³¹ / 1,201³¹ | n/a / n/a |
 | java-jooq | default | 6,097 / 5,986 | 1,358¹⁵ / 1,342 | n/a / n/a |
-| java-jooq | tuned | 1,793 / 1,819 | 1,913 / 1,855 | n/a / n/a |
+| java-jooq | tuned | 1,793 / 1,819 | 1,913³¹ / 1,855³¹ | n/a / n/a |
 | java-hibernate | default | 8,118 / 7,983 | n/a / n/a | n/a / n/a |
 | java-hibernate | tuned | 1,762¹⁵ / 1,751¹⁵ | n/a / n/a | n/a / n/a |
 | go-sqlx | default | 466 / 466 | n/a / n/a | n/a / n/a |
@@ -615,19 +631,20 @@ open their own connections.
 
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁹ **Per-row ORM inserts.** Default config inserts model objects one INSERT per row (1,000,000 statements, one transaction per 1,000 rows), the ORM's usual idiom; the tuned config uses the framework's bulk insert (one multi-row INSERT per 1,000 rows). Sequel Model.create also re-reads each row after INSERT.  
+³¹ **Statement re-prepared on every call.** Connector/J's prepared-statement cache skips SQL longer than prepStmtCacheSqlLimit (256 characters by default); the 4,000-parameter INSERT is about 36 KB, so it is prepared on the server again on every call. Raising prepStmtCacheSqlLimit avoids it. (Validation report: reports/validation.md.)  
 
 ### T3 — memory for the work, MB (Percona / MariaDB)
 
 | stack | config | text-buffered | text-buffered+tls | text-streamed | text-streamed+tls | binary-buffered | binary-streamed |
 |---|---|---|---|---|---|---|---|
-| py-sqlalchemy-core | default | 193 / 193 | 193 / 193 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-core | tuned | 193 / 193 | 193 / 193 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | default | 1,187 / 1,187 | 1,187 / 1,187 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | tuned | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
-| py-django-orm | default | 299 / 299 | 299 / 299 | 192 / 192 | 192 / 192 | n/a / n/a | n/a / n/a |
-| py-django-orm | tuned | 178 / 178 | 178 / 178 | 192 / 192 | 192 / 192 | n/a / n/a | n/a / n/a |
+| py-sqlalchemy-core | default | 193 / 193 | 193 / 193 | 0³⁵ / 0³⁵ | 0³⁵ / 0³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-core | tuned | 193 / 193 | 193 / 193 | 0³⁵ / 0³⁵ | 0³⁵ / 0³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | default | 1,187 / 1,187 | 1,187 / 1,187 | 0³⁵ / 0³⁵ | 0³⁵ / 0³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | tuned | 0 / 0 | 0 / 0 | 0³⁵ / 0³⁵ | 0³⁵ / 0³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | default | 299 / 299 | 299 / 299 | 192³⁵ / 192³⁵ | 192³⁵ / 192³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | tuned | 178 / 178 | 178 / 178 | 192³⁵ / 192³⁵ | 192³⁵ / 192³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
 | java-jdbctemplate | default | 120 / 108 | 67.9 / 91.2 | 0 / 0.121 | 0 / 0 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 0.0977 / 0.0586 | 0 / 0 | 0 / 0.102 | 0 / 0 | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 0.0977³² / 0.0586³² | 0³² / 0³² | 0³² / 0.102³² | 0³² / 0³² | n/a³² / n/a³² | n/a³² / n/a³² |
 | java-jooq | default | 0¹⁶ / 0¹⁶ | 0¹⁶ / 0 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
 | java-jooq | tuned | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
 | java-hibernate | default | 324 / 185 | 233 / 337¹⁶ | 129¹⁶ / 83.4 | 5.18¹⁶ / 235¹⁶ | n/a / n/a | n/a / n/a |
@@ -637,8 +654,8 @@ open their own connections.
 | go-gorm | default | 16.1 / 12.9 | 7.74 / 8.65 | 0.0664 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
 | go-gorm | tuned | 7.18 / 7.23 | 10.7 / 7.33 | 0 / 0.43 | 0 / 0 | n/a / n/a | n/a / n/a |
 | node-knex | default | 17.4 / 23¹⁶ | 25.9 / 16.6¹⁶ | 0.0625 / 0.0508 | 0.145 / 0.148 | n/a / n/a | n/a / n/a |
-| node-drizzle | default | 35.1 / 34.3 | 35.4¹⁶ / 35.9 | 0.164 / 0.316 | 43 / 26.5 | n/a / n/a | n/a / n/a |
-| node-drizzle | tuned | 32.3¹⁶ / 35.2 | 36.8 / 33.9¹⁶ | 15.6 / 0.082 | 0.203 / 0¹⁶ | n/a / n/a | n/a / n/a |
+| node-drizzle | default | 35.1 / 34.3 | 35.4¹⁶ / 35.9 | 0.164³⁸ / 0.316³⁸ | 43³⁸ / 26.5³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
+| node-drizzle | tuned | 32.3¹⁶ / 35.2 | 36.8 / 33.9¹⁶ | 15.6³⁸ / 0.082³⁸ | 0.203³⁸ / 0¹⁶˒³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
 | node-typeorm | default | 34.7 / 89.1 | 110 / 36.6 | 0.133 / 0.117 | 0.0898 / 0.117 | n/a / n/a | n/a / n/a |
 | node-typeorm | tuned | 27.5 / 28.3 | 27.2 / 6.95¹⁶ | 0.129 / 0.188 | 0.0938 / 0.121 | n/a / n/a | n/a / n/a |
 | node-sequelize | default | 39.9 / 41 | 40.3 / 38.4 | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
@@ -666,6 +683,9 @@ open their own connections.
 
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁸ **ActiveRecord has no row streaming.** ActiveRecord cannot stream a result set. The streamed variant uses its batch API (find_each / in_batches, 1,000 rows per keyset page), i.e. 1,000 queries instead of one.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁵ **Frameworks fetch in chunks.** Django and SQLAlchemy read streamed results with fetchmany(); the driver runner uses the plain cursor iterator, one call per row. A cheaper driver API, not lower framework overhead. (Validation report: reports/validation.md.)  
+³⁸ **Drizzle iterator per-row cost.** Drizzle's iterator pauses and resumes the driver stream and races three promises for every row. (Validation report: reports/validation.md.)  
 
 ### T4 — memory for the work, MB (Percona / MariaDB)
 
@@ -678,7 +698,7 @@ open their own connections.
 | py-django-orm | default | 43.9 / 42.9 | 47.9 / 47.9 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 37.9 / 39.9 | 70.1 / 72 | n/a / n/a | n/a / n/a |
 | java-jdbctemplate | default | 47.2 / 47.4 | 128 / 0 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 0 / 0 | 0 / 0 | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 0³² / 0³² | 0³² / 0³² | n/a³² / n/a³² | n/a³² / n/a³² |
 | java-jooq | default | 52.4 / 52.4 | 79.1 / 79.2 | n/a / n/a | n/a / n/a |
 | java-jooq | tuned | 52.4 / 52.3 | 81.8 / 80.6 | n/a / n/a | n/a / n/a |
 | java-hibernate | default | 48.5 / 0 | 82.4 / 82.1 | n/a / n/a | n/a / n/a |
@@ -716,6 +736,7 @@ open their own connections.
 | rust-seaorm | tuned | n/a / n/a | n/a / n/a | 0.191 / 0 | 0 / 0 |
 
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
 
 ### T5 — memory for the work, MB (Percona / MariaDB)
 
@@ -727,12 +748,12 @@ open their own connections.
 | py-sqlalchemy-orm | tuned | 332⁵ / 312 | 332⁵ / 312 | 312 / 312 | 32.3⁵ / 29.4 | 29.3 / 29.3 | 2.98⁵ / 0 | 0 / 0 | 26.2⁵ / 0 | 0 / 0 | 32.3⁵ / 29.3 |
 | py-django-orm | default | 332⁵ / 312 | 309⁵ / 312 | 312 / 312 | 35.1⁵ / 29.7 | 29.7 / 29.7 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 35.1⁵ / 29.7 |
 | py-django-orm | tuned | 332⁵ / 311 | 332⁵ / 311 | 311 / 311 | 32.2⁵ / 29.3 | 29.2 / 29.2 | 1.38⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 32.2⁵ / 29.3 |
-| java-jdbctemplate | default | 299⁵˒¹⁶ / 589¹⁶ | 908⁵ / 0.105 | 582¹⁶ / 73.9 | 95.6⁵ / 79.6 | 73.4 / 78.4 | 0.082⁵ / 0.602 | 0 / 0.164¹⁶ | 58.6⁵ / 1.89¹⁶ | 39.2 / 48.6 | n/a⁵ / n/a |
-| java-jdbctemplate | tuned | 0.129⁵ / 0.105 | 0.121⁵ / 0.0742 | 0 / 0.0742 | 6.97⁵ / 10.1 | 10.4 / 8.04 | 0⁵ / 0.25 | 0¹⁶ / 0¹⁶ | 4.21⁵ / 3.05 | 3.6 / 5.08 | n/a⁵ / n/a |
-| java-jooq | default | 136⁵ / 104 | 667⁵ / 0.102 | 205 / 161 | 90.1⁵ / 78 | 69.2 / 76.2 | 0.242⁵ / 0¹⁶ | 0.156 / 0.246 | 5.76⁵ / 44.3 | 40.8 / 39.6 | n/a⁵ / n/a |
-| java-jooq | tuned | 380⁵ / 227 | 411⁵ / 0.141 | 0.27 / 58.5 | 89.7⁵ / 75.1 | 76.2 / 76.4 | 0.113⁵ / 0.195 | 0.0742 / 0.0625 | 54.5⁵ / 47.3 | 40.3 / 33.8 | n/a⁵ / n/a |
-| java-hibernate | default | 261⁵ / 0.129 | 144⁵ / 0.0781 | 404 / 319¹⁶ | 0⁵ / 70.6 | 70.7 / 65.1 | 0.188⁵ / 0.0664 | 0.0625 / 0¹⁶ | 52⁵ / 49.1 | 40.9 / 44.2 | n/a⁵ / n/a |
-| java-hibernate | tuned | 138⁵ / 555 | 415⁵ / 542 | 589¹⁶ / 518¹⁶ | 102⁵ / 83 | 72 / 73.8 | 0.129⁵ / 0.0742 | 0.0586 / 0.082 | 51.9⁵ / 11.6 | 44.2 / 0¹⁶ | n/a⁵ / n/a |
+| java-jdbctemplate | default | 299⁵˒¹⁶ / 589¹⁶ | 908⁵ / 0.105 | 582¹⁶ / 73.9 | 95.6⁵˒⁴⁰ / 79.6⁴⁰ | 73.4⁴⁰ / 78.4⁴⁰ | 0.082⁵˒⁴⁰ / 0.602⁴⁰ | 0⁴⁰ / 0.164¹⁶˒⁴⁰ | 58.6⁵˒⁴⁰ / 1.89¹⁶˒⁴⁰ | 39.2⁴⁰ / 48.6⁴⁰ | n/a⁵ / n/a |
+| java-jdbctemplate | tuned | 0.129⁵˒³² / 0.105³² | 0.121⁵˒³² / 0.0742³² | 0³² / 0.0742³² | 6.97⁵˒³²˒⁴⁰ / 10.1³²˒⁴⁰ | 10.4³²˒⁴⁰ / 8.04³²˒⁴⁰ | 0⁵˒³²˒⁴⁰ / 0.25³²˒⁴⁰ | 0¹⁶˒³²˒⁴⁰ / 0¹⁶˒³²˒⁴⁰ | 4.21⁵˒³²˒⁴⁰ / 3.05³²˒⁴⁰ | 3.6³²˒⁴⁰ / 5.08³²˒⁴⁰ | n/a⁵˒³² / n/a³² |
+| java-jooq | default | 136⁵ / 104 | 667⁵ / 0.102 | 205 / 161 | 90.1⁵˒⁴⁰ / 78⁴⁰ | 69.2⁴⁰ / 76.2⁴⁰ | 0.242⁵˒⁴⁰ / 0¹⁶˒⁴⁰ | 0.156⁴⁰ / 0.246⁴⁰ | 5.76⁵˒⁴⁰ / 44.3⁴⁰ | 40.8⁴⁰ / 39.6⁴⁰ | n/a⁵ / n/a |
+| java-jooq | tuned | 380⁵ / 227 | 411⁵ / 0.141 | 0.27 / 58.5 | 89.7⁵˒⁴⁰ / 75.1⁴⁰ | 76.2⁴⁰ / 76.4⁴⁰ | 0.113⁵˒⁴⁰ / 0.195⁴⁰ | 0.0742⁴⁰ / 0.0625⁴⁰ | 54.5⁵˒⁴⁰ / 47.3⁴⁰ | 40.3⁴⁰ / 33.8⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | default | 261⁵ / 0.129 | 144⁵ / 0.0781 | 404 / 319¹⁶ | 0⁵˒⁴⁰ / 70.6⁴⁰ | 70.7⁴⁰ / 65.1⁴⁰ | 0.188⁵˒⁴⁰ / 0.0664⁴⁰ | 0.0625⁴⁰ / 0¹⁶˒⁴⁰ | 52⁵˒⁴⁰ / 49.1⁴⁰ | 40.9⁴⁰ / 44.2⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | tuned | 138⁵ / 555 | 415⁵ / 542 | 589¹⁶ / 518¹⁶ | 102⁵˒⁴⁰ / 83⁴⁰ | 72⁴⁰ / 73.8⁴⁰ | 0.129⁵˒⁴⁰ / 0.0742⁴⁰ | 0.0586⁴⁰ / 0.082⁴⁰ | 51.9⁵˒⁴⁰ / 11.6⁴⁰ | 44.2⁴⁰ / 0¹⁶˒⁴⁰ | n/a⁵ / n/a |
 | go-sqlx | default | 47.1⁵ / 33.8 | 62.8⁵ / 10.9 | 27.3 / 2.61 | 12.1⁵ / 6.62 | 4.11 / 5.48 | 0⁵ / 0 | 0 / 0 | 0.0781⁵ / 0.191 | 0.0547 / 0.188 | 1.9⁵ / 4.54 |
 | go-sqlx | tuned | 46.5⁵ / 57.3 | 11.7⁵ / 44.1 | 25.8 / 73.6 | 5.96⁵ / 10.1 | 3.39 / 3.57 | 0⁵ / 0 | 0 / 0 | 1.88⁵ / 4.08 | 1.86 / 0.996 | 2.89⁵ / 4.75 |
 | go-gorm | default | 55.3⁵ / 82.7 | 91.8⁵ / 25.2 | 39.5 / 19.5 | 2.15⁵ / 4.67 | 4.29 / 0.559 | 0⁵ / 0 | 0 / 0 | 1.98⁵ / 0.0742 | 0 / 0.176 | 3.61⁵ / 4.27 |
@@ -750,24 +771,28 @@ open their own connections.
 | dotnet-dapper | tuned | 64.2⁵ / 34.6 | 31.6⁵ / 32.4 | 26 / 0.141 | 14.2⁵ / 15.4 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 1.25⁵ / 26.9 | 20.8 / 19.9 | n/a⁵ / n/a |
 | dotnet-efcore | default | 32.1⁵ / 0 | 0.281⁵ / 25 | 3.85 / 0.215 | 29.7⁵ / 11.4 | 2.04 / 7.5 | 0⁵ / 0 | 0 / 0 | 26.4⁵ / 25.6 | 16.8 / 14.1 | n/a⁵ / n/a |
 | dotnet-efcore | tuned | 32.2⁵ / 0 | 32.8⁵ / 0.465 | 28.5 / 30.3 | 25.4⁵ / 13.4 | 7.62 / 7.55 | 0⁵ / 0 | 0 / 0 | 33.4⁵ / 29.5 | 14.9 / 22.5 | n/a⁵ / n/a |
-| php-dbal | default | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 22.8⁵ / 22.7 | 22.8 / 22.7 | 0⁵ / 0 | 0 / 0 | 4.88⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
-| php-dbal | tuned | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 22.8⁵ / 22.7 | 22.8 / 22.7 | 0⁵ / 0 | 0 / 0 | 4.88⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
-| php-doctrine-orm | default | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 19.8⁵ / 19.8 | 19.8 / 19.8 | 0⁵ / 0 | 0 / 0 | 2.86⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
-| php-doctrine-orm | tuned | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 19.8⁵ / 19.8 | 19.8 / 19.8 | 0⁵ / 0 | 0 / 0 | 2.86⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
-| php-eloquent | default | 193⁵ / 189 | 193⁵ / 189 | 189 / 189 | 13.5⁵ / 13.3 | 13.3 / 13.3 | 0⁵ / 0 | 0 / 0 | 6.12⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
-| php-eloquent | tuned | 193⁵ / 189 | 193⁵ / 189 | 189 / 189 | 13.5⁵ / 13.3 | 13.3 / 13.3 | 0⁵ / 0 | 0 / 0 | 6.12⁵ / 0 | 0 / 0 | n/a⁵ / n/a |
+| php-dbal | default | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 22.8⁵ / 22.7 | 22.8 / 22.7 | 0⁵ / 0 | 0 / 0 | 4.88⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
+| php-dbal | tuned | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 22.8⁵ / 22.7 | 22.8 / 22.7 | 0⁵ / 0 | 0 / 0 | 4.88⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | default | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 19.8⁵ / 19.8 | 19.8 / 19.8 | 0⁵ / 0 | 0 / 0 | 2.86⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | tuned | 218⁵ / 199 | 218⁵ / 199 | 199 / 199 | 19.8⁵ / 19.8 | 19.8 / 19.8 | 0⁵ / 0 | 0 / 0 | 2.86⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
+| php-eloquent | default | 193⁵ / 189 | 193⁵ / 189 | 189 / 189 | 13.5⁵ / 13.3 | 13.3 / 13.3 | 0⁵ / 0 | 0 / 0 | 6.12⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
+| php-eloquent | tuned | 193⁵ / 189 | 193⁵ / 189 | 189 / 189 | 13.5⁵ / 13.3 | 13.3 / 13.3 | 0⁵ / 0 | 0 / 0 | 6.12⁵˒⁴¹ / 0⁴¹ | 0⁴¹ / 0⁴¹ | n/a⁵ / n/a |
 | rb-sequel | default | 245⁵ / 220 | 255⁵ / 220 | 291 / 187 | 0⁵ / 0 | 0 / 0 | 0.0938⁵ / 0 | 0 / 0 | 12.8⁵ / 0.137 | 9.64 / 0 | 0⁵ / 0 |
 | rb-sequel | tuned | 144⁵ / 43.8 | 0⁵ / 20.1 | 41.8 / 22.9 | 0.121⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0.0703 | 0⁵ / 0 | 0 / 0 | 21.6⁵ / 19.6 |
 | rb-activerecord | default | 0.0625⁵ / 52.2 | 0.352⁵ / 20.2 | 0.273 / 20.6 | 0.0508⁵ / 0 | 0.0547 / 0 | 0⁵ / 0.0859 | 0.125 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 |
 | rb-activerecord | tuned | 56⁵ / 2.99 | 45.4⁵ / 35.4 | 2.93 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 10.7⁵ / 0 |
-| rust-diesel | default | 192⁵ / 182 | 205⁵ / 195 | 192 / 182 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 |
-| rust-diesel | tuned | 107⁵ / 97.1 | 107⁵ / 97.1 | 97.1 / 97.1 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 |
+| rust-diesel | default | 192⁵˒³⁷ / 182³⁷ | 205⁵˒³⁷ / 195³⁷ | 192³⁷ / 182³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ |
+| rust-diesel | tuned | 107⁵˒³⁷ / 97.1³⁷ | 107⁵˒³⁷ / 97.1³⁷ | 97.1³⁷ / 97.1³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ | 0³⁷ / 0³⁷ | 0⁵˒³⁷ / 0³⁷ |
 | rust-seaorm | default | n/a⁵˒¹⁷ / 0.168¹⁷ | n/a⁵˒¹⁷ / 69.9¹⁷ | 14¹⁷ / 3.24¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ | 0¹⁷ / 0¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ | 0¹⁷ / 0¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ | 0¹⁷ / 0.102¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ |
 | rust-seaorm | tuned | n/a⁵˒¹⁷ / 1.39¹⁷ | n/a⁵˒¹⁷ / 120¹⁷ | 77.1¹⁷ / 15.4¹⁷ | n/a⁵˒¹⁷ / 0.168¹⁷ | 0¹⁷ / 0¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ | 0¹⁷ / 0¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ | 0¹⁷ / 0.199¹⁷ | n/a⁵˒¹⁷ / 0¹⁷ |
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁷ **SeaORM and MySQL JSON columns.** SeaORM 2.0.4 cannot read a MySQL JSON column into a String (sqlx reports mismatched types); it only maps JSON to Json, which parses every value. The text-read doc cells are therefore n/a on Percona; on MariaDB JSON is LONGTEXT and works. t_blob is mapped as two entities (doc / doc_bin) so the default model can be loaded at all.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁷ **Diesel uses the binary protocol.** Diesel reads through server-side prepared statements (binary protocol); the text-protocol drivers it is compared with do different work. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
+⁴¹ **Frameworks read with fetchAll().** Doctrine and Eloquent read the whole result with one fetchAll() inside PDO's C code; the driver runner calls fetch() from PHP once per row, which costs more when a result has many small values. A cheaper PDO API, not lower framework overhead. (Validation report: reports/validation.md.)  
 
 ### T6 — memory for the work, MB (Percona / MariaDB)
 
@@ -780,9 +805,9 @@ open their own connections.
 | py-django-orm | default | 0 / 0 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 0 / 0 | n/a / n/a | n/a / n/a |
 | java-jdbctemplate | default | 0 / 0 | 0 / 0 | n/a / n/a |
-| java-jdbctemplate | tuned | 0.0664 / 0 | 2.36 / 0 | n/a / n/a |
+| java-jdbctemplate | tuned | 0.0664 / 0 | 2.36³¹ / 0³¹ | n/a / n/a |
 | java-jooq | default | 0 / 0 | 0 / 0 | n/a / n/a |
-| java-jooq | tuned | 0 / 0 | 0.0547 / 0 | n/a / n/a |
+| java-jooq | tuned | 0 / 0 | 0.0547³¹ / 0³¹ | n/a / n/a |
 | java-hibernate | default | 0 / 0 | n/a / n/a | n/a / n/a |
 | java-hibernate | tuned | 0 / 0 | n/a / n/a | n/a / n/a |
 | go-sqlx | default | 0.402 / 0.227 | n/a / n/a | n/a / n/a |
@@ -818,19 +843,20 @@ open their own connections.
 | rust-seaorm | tuned | 0 / 0 | n/a / n/a | n/a / n/a |
 
 ¹⁹ **Per-row ORM inserts.** Default config inserts model objects one INSERT per row (1,000,000 statements, one transaction per 1,000 rows), the ORM's usual idiom; the tuned config uses the framework's bulk insert (one multi-row INSERT per 1,000 rows). Sequel Model.create also re-reads each row after INSERT.  
+³¹ **Statement re-prepared on every call.** Connector/J's prepared-statement cache skips SQL longer than prepStmtCacheSqlLimit (256 characters by default); the 4,000-parameter INSERT is about 36 KB, so it is prepared on the server again on every call. Raising prepStmtCacheSqlLimit avoids it. (Validation report: reports/validation.md.)  
 
 ### T3 — memory growth since connect, MB (Percona / MariaDB)
 
 | stack | config | text-buffered | text-buffered+tls | text-streamed | text-streamed+tls | binary-buffered | binary-streamed |
 |---|---|---|---|---|---|---|---|
-| py-sqlalchemy-core | default | 199 / 199 | 199 / 199 | 0.32 / 0.332 | 0.285 / 0.281 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-core | tuned | 199 / 199 | 199 / 199 | 0.324 / 0.336 | 0.285 / 0.281 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | default | 1,203 / 1,203 | 1,203 / 1,203 | 3.82 / 3.82 | 3.79 / 3.79 | n/a / n/a | n/a / n/a |
-| py-sqlalchemy-orm | tuned | 3.81 / 3.82 | 3.79 / 3.79 | 3.82 / 3.82 | 3.78 / 3.79 | n/a / n/a | n/a / n/a |
-| py-django-orm | default | 328 / 328 | 328 / 328 | 199 / 199 | 199 / 199 | n/a / n/a | n/a / n/a |
-| py-django-orm | tuned | 201 / 201 | 200 / 201 | 199 / 199 | 199 / 199 | n/a / n/a | n/a / n/a |
+| py-sqlalchemy-core | default | 199 / 199 | 199 / 199 | 0.32³⁵ / 0.332³⁵ | 0.285³⁵ / 0.281³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-core | tuned | 199 / 199 | 199 / 199 | 0.324³⁵ / 0.336³⁵ | 0.285³⁵ / 0.281³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | default | 1,203 / 1,203 | 1,203 / 1,203 | 3.82³⁵ / 3.82³⁵ | 3.79³⁵ / 3.79³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-sqlalchemy-orm | tuned | 3.81 / 3.82 | 3.79 / 3.79 | 3.82³⁵ / 3.82³⁵ | 3.78³⁵ / 3.79³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | default | 328 / 328 | 328 / 328 | 199³⁵ / 199³⁵ | 199³⁵ / 199³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
+| py-django-orm | tuned | 201 / 201 | 200 / 201 | 199³⁵ / 199³⁵ | 199³⁵ / 199³⁵ | n/a / n/a | n/a³⁵ / n/a³⁵ |
 | java-jdbctemplate | default | 1,955 / 1,933 | 2,021 / 2,029 | 23.9 / 24.3 | 22.6 / 32.9 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 24 / 23.9 | 31.7 / 35 | 24.3 / 23.9 | 27.9 / 27.4 | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 24³² / 23.9³² | 31.7³² / 35³² | 24.3³² / 23.9³² | 27.9³² / 27.4³² | n/a³² / n/a³² | n/a³² / n/a³² |
 | java-jooq | default | 1,711¹⁶ / 1,839¹⁶ | 1,838¹⁶ / 1,820 | 34.9 / 35 | 39 / 40.4 | n/a / n/a | n/a / n/a |
 | java-jooq | tuned | 34.2 / 35.4 | 33.6 / 39.5 | 34.7 / 35.7 | 25.9 / 39.2 | n/a / n/a | n/a / n/a |
 | java-hibernate | default | 1,532 / 1,417 | 1,391 / 1,560¹⁶ | 1,709¹⁶ / 1,676 | 1,601¹⁶ / 1,453¹⁶ | n/a / n/a | n/a / n/a |
@@ -840,8 +866,8 @@ open their own connections.
 | go-gorm | default | 80.3 / 82.4 | 79 / 75.8 | 6.07 / 6.05 | 6.14 / 5.61 | n/a / n/a | n/a / n/a |
 | go-gorm | tuned | 65.1 / 65.1 | 81.4 / 65.3 | 5.39 / 30.8 | 5.74 / 5.47 | n/a / n/a | n/a / n/a |
 | node-knex | default | 430 / 450¹⁶ | 367 / 392¹⁶ | 65.2 / 66.6 | 66.6 / 68.9 | n/a / n/a | n/a / n/a |
-| node-drizzle | default | 662 / 623 | 627¹⁶ / 637 | 1,245 / 1,210 | 1,265 / 1,267 | n/a / n/a | n/a / n/a |
-| node-drizzle | tuned | 599¹⁶ / 642 | 635 / 600¹⁶ | 1,212 / 1,211 | 1,267 / 1,267¹⁶ | n/a / n/a | n/a / n/a |
+| node-drizzle | default | 662 / 623 | 627¹⁶ / 637 | 1,245³⁸ / 1,210³⁸ | 1,265³⁸ / 1,267³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
+| node-drizzle | tuned | 599¹⁶ / 642 | 635 / 600¹⁶ | 1,212³⁸ / 1,211³⁸ | 1,267³⁸ / 1,267¹⁶˒³⁸ | n/a / n/a | n/a³⁸ / n/a³⁸ |
 | node-typeorm | default | 965 / 986 | 1,108 / 1,003 | 63.4 / 64.3 | 29.7 / 32.5 | n/a / n/a | n/a / n/a |
 | node-typeorm | tuned | 439 / 438 | 397 / 442¹⁶ | 63.6 / 62.4 | 30.9 / 30.5 | n/a / n/a | n/a / n/a |
 | node-sequelize | default | 1,309 / 1,247 | 1,363 / 1,250 | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
@@ -869,6 +895,9 @@ open their own connections.
 
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁸ **ActiveRecord has no row streaming.** ActiveRecord cannot stream a result set. The streamed variant uses its batch API (find_each / in_batches, 1,000 rows per keyset page), i.e. 1,000 queries instead of one.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁵ **Frameworks fetch in chunks.** Django and SQLAlchemy read streamed results with fetchmany(); the driver runner uses the plain cursor iterator, one call per row. A cheaper driver API, not lower framework overhead. (Validation report: reports/validation.md.)  
+³⁸ **Drizzle iterator per-row cost.** Drizzle's iterator pauses and resumes the driver stream and races three promises for every row. (Validation report: reports/validation.md.)  
 
 ### T4 — memory growth since connect, MB (Percona / MariaDB)
 
@@ -881,7 +910,7 @@ open their own connections.
 | py-django-orm | default | 75.6 / 75.6 | 96.4 / 96.4 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 54.4 / 54.4 | 86.2 / 86.2 | n/a / n/a | n/a / n/a |
 | java-jdbctemplate | default | 667 / 668 | 1,943 / 2,011 | n/a / n/a | n/a / n/a |
-| java-jdbctemplate | tuned | 24.5 / 24.3 | 32.9 / 32 | n/a / n/a | n/a / n/a |
+| java-jdbctemplate | tuned | 24.5³² / 24.3³² | 32.9³² / 32³² | n/a³² / n/a³² | n/a³² / n/a³² |
 | java-jooq | default | 732 / 1,043 | 1,158 / 1,154 | n/a / n/a | n/a / n/a |
 | java-jooq | tuned | 938 / 728 | 1,429 / 1,084 | n/a / n/a | n/a / n/a |
 | java-hibernate | default | 1,865 / 1,898 | 1,575 / 1,357 | n/a / n/a | n/a / n/a |
@@ -919,6 +948,7 @@ open their own connections.
 | rust-seaorm | tuned | n/a / n/a | n/a / n/a | 34.8 / 34.9 | 53 / 52.9 |
 
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
 
 ### T5 — memory growth since connect, MB (Percona / MariaDB)
 
@@ -930,12 +960,12 @@ open their own connections.
 | py-sqlalchemy-orm | tuned | 333⁵ / 313 | 333⁵ / 313 | 313 / 313 | 32.6⁵ / 29.7 | 29.6 / 29.6 | 3.47⁵ / 3.59 | 3.61 / 3.6 | 26.8⁵ / 26.8 | 26.8 / 26.8 | 32.7⁵ / 29.8 |
 | py-django-orm | default | 333⁵ / 314 | 333⁵ / 314 | 314 / 314 | 37.6⁵ / 30.5 | 30.6 / 30.6 | 4.19⁵ / 4.03 | 4 / 4.02 | 28.9⁵ / 27.3 | 27.2 / 27.2 | 37.6⁵ / 30.5 |
 | py-django-orm | tuned | 333⁵ / 313 | 333⁵ / 313 | 313 / 313 | 32.8⁵ / 29.9 | 29.8 / 29.9 | 3.99⁵ / 3.88 | 3.77 / 3.77 | 28.6⁵ / 27 | 27 / 27 | 32.9⁵ / 29.9 |
-| java-jdbctemplate | default | 1,653⁵˒¹⁶ / 1,598¹⁶ | 1,859⁵ / 1,901 | 1,599¹⁶ / 1,892 | 1,852⁵ / 1,908 | 1,096 / 1,913 | 32.5⁵ / 31.2 | 34.4 / 31.5¹⁶ | 1,269⁵ / 1,935¹⁶ | 1,948 / 731 | n/a⁵ / n/a |
-| java-jdbctemplate | tuned | 1,983⁵ / 2,067 | 2,030⁵ / 2,005 | 2,056 / 1,987 | 244⁵ / 250 | 431 / 258 | 27.9⁵ / 27.1 | 27.6¹⁶ / 28.6¹⁶ | 216⁵ / 136 | 74.4 / 78.3 | n/a⁵ / n/a |
-| java-jooq | default | 1,569⁵ / 1,895 | 1,890⁵ / 1,861 | 1,689 / 1,656 | 1,409⁵ / 1,908 | 1,115 / 1,888 | 41.5⁵ / 44.4¹⁶ | 39.5 / 41.9 | 1,963⁵ / 1,929 | 1,310 / 1,027 | n/a⁵ / n/a |
-| java-jooq | tuned | 1,876⁵ / 1,895 | 1,872⁵ / 1,877 | 1,895 / 1,897 | 867⁵ / 1,921 | 1,125 / 783 | 41.3⁵ / 39.5 | 39.3 / 39 | 899⁵ / 1,267 | 424 / 477 | n/a⁵ / n/a |
-| java-hibernate | default | 1,853⁵ / 1,860 | 1,837⁵ / 1,906 | 1,573 / 1,618¹⁶ | 1,925⁵ / 1,254 | 1,073 / 1,214 | 18.4⁵ / 31.1 | 16.5 / 17.2¹⁶ | 474⁵ / 905 | 735 / 673 | n/a⁵ / n/a |
-| java-hibernate | tuned | 1,873⁵ / 1,566 | 1,878⁵ / 1,522 | 1,506¹⁶ / 1,598¹⁶ | 1,871⁵ / 1,891 | 1,230 / 1,228 | 19⁵ / 16.4 | 11.2 / 15.2 | 1,197⁵ / 1,886 | 981 / 1,912¹⁶ | n/a⁵ / n/a |
+| java-jdbctemplate | default | 1,653⁵˒¹⁶ / 1,598¹⁶ | 1,859⁵ / 1,901 | 1,599¹⁶ / 1,892 | 1,852⁵˒⁴⁰ / 1,908⁴⁰ | 1,096⁴⁰ / 1,913⁴⁰ | 32.5⁵˒⁴⁰ / 31.2⁴⁰ | 34.4⁴⁰ / 31.5¹⁶˒⁴⁰ | 1,269⁵˒⁴⁰ / 1,935¹⁶˒⁴⁰ | 1,948⁴⁰ / 731⁴⁰ | n/a⁵ / n/a |
+| java-jdbctemplate | tuned | 1,983⁵˒³² / 2,067³² | 2,030⁵˒³² / 2,005³² | 2,056³² / 1,987³² | 244⁵˒³²˒⁴⁰ / 250³²˒⁴⁰ | 431³²˒⁴⁰ / 258³²˒⁴⁰ | 27.9⁵˒³²˒⁴⁰ / 27.1³²˒⁴⁰ | 27.6¹⁶˒³²˒⁴⁰ / 28.6¹⁶˒³²˒⁴⁰ | 216⁵˒³²˒⁴⁰ / 136³²˒⁴⁰ | 74.4³²˒⁴⁰ / 78.3³²˒⁴⁰ | n/a⁵˒³² / n/a³² |
+| java-jooq | default | 1,569⁵ / 1,895 | 1,890⁵ / 1,861 | 1,689 / 1,656 | 1,409⁵˒⁴⁰ / 1,908⁴⁰ | 1,115⁴⁰ / 1,888⁴⁰ | 41.5⁵˒⁴⁰ / 44.4¹⁶˒⁴⁰ | 39.5⁴⁰ / 41.9⁴⁰ | 1,963⁵˒⁴⁰ / 1,929⁴⁰ | 1,310⁴⁰ / 1,027⁴⁰ | n/a⁵ / n/a |
+| java-jooq | tuned | 1,876⁵ / 1,895 | 1,872⁵ / 1,877 | 1,895 / 1,897 | 867⁵˒⁴⁰ / 1,921⁴⁰ | 1,125⁴⁰ / 783⁴⁰ | 41.3⁵˒⁴⁰ / 39.5⁴⁰ | 39.3⁴⁰ / 39⁴⁰ | 899⁵˒⁴⁰ / 1,267⁴⁰ | 424⁴⁰ / 477⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | default | 1,853⁵ / 1,860 | 1,837⁵ / 1,906 | 1,573 / 1,618¹⁶ | 1,925⁵˒⁴⁰ / 1,254⁴⁰ | 1,073⁴⁰ / 1,214⁴⁰ | 18.4⁵˒⁴⁰ / 31.1⁴⁰ | 16.5⁴⁰ / 17.2¹⁶˒⁴⁰ | 474⁵˒⁴⁰ / 905⁴⁰ | 735⁴⁰ / 673⁴⁰ | n/a⁵ / n/a |
+| java-hibernate | tuned | 1,873⁵ / 1,566 | 1,878⁵ / 1,522 | 1,506¹⁶ / 1,598¹⁶ | 1,871⁵˒⁴⁰ / 1,891⁴⁰ | 1,230⁴⁰ / 1,228⁴⁰ | 19⁵˒⁴⁰ / 16.4⁴⁰ | 11.2⁴⁰ / 15.2⁴⁰ | 1,197⁵˒⁴⁰ / 1,886⁴⁰ | 981⁴⁰ / 1,912¹⁶˒⁴⁰ | n/a⁵ / n/a |
 | go-sqlx | default | 218⁵ / 200 | 216⁵ / 198 | 206 / 206 | 26.3⁵ / 27.2 | 29.4 / 29.4 | 4.99⁵ / 5.64 | 5.39 / 5.76 | 13.6⁵ / 21.9 | 19.2 / 23.4 | 34.8⁵ / 35.1 |
 | go-sqlx | tuned | 218⁵ / 198 | 213⁵ / 198 | 206 / 206 | 26.2⁵ / 28.6 | 25.3 / 25.9 | 5.04⁵ / 5.66 | 5.31 / 5.51 | 21.2⁵ / 23 | 21.8 / 22.3 | 34.8⁵ / 35.6 |
 | go-gorm | default | 219⁵ / 203 | 205⁵ / 201 | 206 / 206 | 24.7⁵ / 21.9 | 22.2 / 21.9 | 5.15⁵ / 5.61 | 5.57 / 5.53 | 21.5⁵ / 19.5 | 19.3 / 19.2 | 35.5⁵ / 35.2 |
@@ -953,24 +983,28 @@ open their own connections.
 | dotnet-dapper | tuned | 2,078⁵ / 1,850 | 2,005⁵ / 1,843 | 947 / 926 | 124⁵ / 120 | 63.6 / 67.6 | 36.3⁵ / 32.2 | 30.5 / 30.5 | 143⁵ / 173 | 92.2 / 89.8 | n/a⁵ / n/a |
 | dotnet-efcore | default | 2,040⁵ / 1,846 | 1,979⁵ / 1,814 | 952 / 947 | 116⁵ / 116 | 62 / 65.8 | 29.8⁵ / 26.2 | 25.6 / 25.7 | 139⁵ / 164 | 81.8 / 84.4 | n/a⁵ / n/a |
 | dotnet-efcore | tuned | 2,073⁵ / 1,817 | 2,012⁵ / 1,819 | 920 / 955 | 117⁵ / 117 | 58 / 61.8 | 29.5⁵ / 26.1 | 25.6 / 25.6 | 169⁵ / 167 | 81.9 / 82.5 | n/a⁵ / n/a |
-| php-dbal | default | 219⁵ / 201 | 219⁵ / 201 | 201 / 201 | 24.4⁵ / 24.3 | 24.4 / 24.3 | 2.35⁵ / 1.96 | 1.96 / 1.96 | 20.4⁵ / 19.4 | 19.4 / 19.4 | n/a⁵ / n/a |
-| php-dbal | tuned | 219⁵ / 201 | 219⁵ / 201 | 201 / 201 | 24.4⁵ / 24.3 | 24.4 / 24.3 | 2.35⁵ / 1.96 | 1.96 / 1.96 | 20.4⁵ / 19.4 | 19.4 / 19.4 | n/a⁵ / n/a |
-| php-doctrine-orm | default | 222⁵ / 203 | 221⁵ / 203 | 203 / 203 | 27.2⁵ / 27.2 | 27.2 / 27.2 | 5.62⁵ / 5.16 | 5.11 / 5.15 | 22.5⁵ / 21.6 | 21.7 / 21.6 | n/a⁵ / n/a |
-| php-doctrine-orm | tuned | 222⁵ / 203 | 221⁵ / 203 | 203 / 203 | 27.2⁵ / 27.2 | 27.2 / 27.2 | 5.62⁵ / 5.16 | 5.11 / 5.15 | 22.5⁵ / 21.6 | 21.7 / 21.6 | n/a⁵ / n/a |
-| php-eloquent | default | 221⁵ / 203 | 221⁵ / 203 | 203 / 203 | 28.7⁵ / 28.5 | 28.5 / 28.4 | 5.24⁵ / 3.73 | 3.73 / 3.73 | 21.8⁵ / 21.7 | 21.7 / 21.7 | n/a⁵ / n/a |
-| php-eloquent | tuned | 221⁵ / 203 | 221⁵ / 203 | 203 / 203 | 28.7⁵ / 28.5 | 28.5 / 28.4 | 5.24⁵ / 3.73 | 3.73 / 3.73 | 21.8⁵ / 21.7 | 21.7 / 21.7 | n/a⁵ / n/a |
+| php-dbal | default | 219⁵ / 201 | 219⁵ / 201 | 201 / 201 | 24.4⁵ / 24.3 | 24.4 / 24.3 | 2.35⁵ / 1.96 | 1.96 / 1.96 | 20.4⁵˒⁴¹ / 19.4⁴¹ | 19.4⁴¹ / 19.4⁴¹ | n/a⁵ / n/a |
+| php-dbal | tuned | 219⁵ / 201 | 219⁵ / 201 | 201 / 201 | 24.4⁵ / 24.3 | 24.4 / 24.3 | 2.35⁵ / 1.96 | 1.96 / 1.96 | 20.4⁵˒⁴¹ / 19.4⁴¹ | 19.4⁴¹ / 19.4⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | default | 222⁵ / 203 | 221⁵ / 203 | 203 / 203 | 27.2⁵ / 27.2 | 27.2 / 27.2 | 5.62⁵ / 5.16 | 5.11 / 5.15 | 22.5⁵˒⁴¹ / 21.6⁴¹ | 21.7⁴¹ / 21.6⁴¹ | n/a⁵ / n/a |
+| php-doctrine-orm | tuned | 222⁵ / 203 | 221⁵ / 203 | 203 / 203 | 27.2⁵ / 27.2 | 27.2 / 27.2 | 5.62⁵ / 5.16 | 5.11 / 5.15 | 22.5⁵˒⁴¹ / 21.6⁴¹ | 21.7⁴¹ / 21.6⁴¹ | n/a⁵ / n/a |
+| php-eloquent | default | 221⁵ / 203 | 221⁵ / 203 | 203 / 203 | 28.7⁵ / 28.5 | 28.5 / 28.4 | 5.24⁵ / 3.73 | 3.73 / 3.73 | 21.8⁵˒⁴¹ / 21.7⁴¹ | 21.7⁴¹ / 21.7⁴¹ | n/a⁵ / n/a |
+| php-eloquent | tuned | 221⁵ / 203 | 221⁵ / 203 | 203 / 203 | 28.7⁵ / 28.5 | 28.5 / 28.4 | 5.24⁵ / 3.73 | 3.73 / 3.73 | 21.8⁵˒⁴¹ / 21.7⁴¹ | 21.7⁴¹ / 21.7⁴¹ | n/a⁵ / n/a |
 | rb-sequel | default | 1,194⁵ / 1,167 | 1,194⁵ / 1,159 | 1,194 / 1,167 | 182⁵ / 167 | 197 / 167 | 31.5⁵ / 25.2 | 30.7 / 25.2 | 192⁵ / 158 | 207 / 147 | 147⁵ / 108 |
 | rb-sequel | tuned | 823⁵ / 803 | 832⁵ / 803 | 805 / 803 | 201⁵ / 164 | 158 / 158 | 33⁵ / 32.1 | 31.9 / 31.8 | 183⁵ / 201 | 201 / 216 | 170⁵ / 170 |
 | rb-activerecord | default | 902⁵ / 866 | 903⁵ / 885 | 918 / 858 | 127⁵ / 126 | 127 / 109 | 29.4⁵ / 27.4 | 35 / 31 | 104⁵ / 112 | 100 / 117 | 114⁵ / 118 |
 | rb-activerecord | tuned | 499⁵ / 472 | 483⁵ / 473 | 472 / 472 | 111⁵ / 101 | 130 / 130 | 20.7⁵ / 19.9 | 30.7 / 30.4 | 85.2⁵ / 93.1 | 120 / 110 | 97.4⁵ / 75.7 |
-| rust-diesel | default | 411⁵ / 391 | 411⁵ / 391 | 411 / 391 | 41.3⁵ / 39.3 | 41.3 / 39.3 | 4.17⁵ / 3.99 | 4.17 / 3.99 | 34.2⁵ / 32.6 | 34.2 / 32.6 | 41.4⁵ / 39.4 |
-| rust-diesel | tuned | 215⁵ / 196 | 215⁵ / 196 | 196 / 196 | 21.7⁵ / 19.7 | 19.7 / 19.7 | 2.2⁵ / 2.01 | 2.01 / 2.01 | 17.9⁵ / 16.3 | 16.3 / 16.3 | 21.8⁵ / 19.8 |
+| rust-diesel | default | 411⁵˒³⁷ / 391³⁷ | 411⁵˒³⁷ / 391³⁷ | 411³⁷ / 391³⁷ | 41.3⁵˒³⁷ / 39.3³⁷ | 41.3³⁷ / 39.3³⁷ | 4.17⁵˒³⁷ / 3.99³⁷ | 4.17³⁷ / 3.99³⁷ | 34.2⁵˒³⁷ / 32.6³⁷ | 34.2³⁷ / 32.6³⁷ | 41.4⁵˒³⁷ / 39.4³⁷ |
+| rust-diesel | tuned | 215⁵˒³⁷ / 196³⁷ | 215⁵˒³⁷ / 196³⁷ | 196³⁷ / 196³⁷ | 21.7⁵˒³⁷ / 19.7³⁷ | 19.7³⁷ / 19.7³⁷ | 2.2⁵˒³⁷ / 2.01³⁷ | 2.01³⁷ / 2.01³⁷ | 17.9⁵˒³⁷ / 16.3³⁷ | 16.3³⁷ / 16.3³⁷ | 21.8⁵˒³⁷ / 19.8³⁷ |
 | rust-seaorm | default | n/a⁵˒¹⁷ / 131¹⁷ | n/a⁵˒¹⁷ / 126¹⁷ | 131¹⁷ / 130¹⁷ | n/a⁵˒¹⁷ / 14¹⁷ | 14¹⁷ / 14¹⁷ | n/a⁵˒¹⁷ / 1.75¹⁷ | 1.73¹⁷ / 1.74¹⁷ | n/a⁵˒¹⁷ / 12.1¹⁷ | 12.1¹⁷ / 12.2¹⁷ | n/a⁵˒¹⁷ / 14¹⁷ |
 | rust-seaorm | tuned | n/a⁵˒¹⁷ / 131¹⁷ | n/a⁵˒¹⁷ / 125¹⁷ | 131¹⁷ / 131¹⁷ | n/a⁵˒¹⁷ / 14¹⁷ | 14¹⁷ / 14¹⁷ | n/a⁵˒¹⁷ / 1.7¹⁷ | 1.71¹⁷ / 1.7¹⁷ | n/a⁵˒¹⁷ / 12.1¹⁷ | 12.1¹⁷ / 12.2¹⁷ | n/a⁵˒¹⁷ / 14.1¹⁷ |
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
 ¹⁷ **SeaORM and MySQL JSON columns.** SeaORM 2.0.4 cannot read a MySQL JSON column into a String (sqlx reports mismatched types); it only maps JSON to Json, which parses every value. The text-read doc cells are therefore n/a on Percona; on MariaDB JSON is LONGTEXT and works. t_blob is mapped as two entities (doc / doc_bin) so the default model can be loaded at all.  
+³² **JdbcTemplate tuned streams every result.** Tuned sets setFetchSize(Integer.MIN_VALUE), which makes Connector/J stream every result row by row, small results included. On large documents this is cheaper than the buffered Connector/J cell: each value is dropped after use, so the GC has much less live data to handle. (Validation report: reports/validation.md.)  
+³⁷ **Diesel uses the binary protocol.** Diesel reads through server-side prepared statements (binary protocol); the text-protocol drivers it is compared with do different work. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
+⁴¹ **Frameworks read with fetchAll().** Doctrine and Eloquent read the whole result with one fetchAll() inside PDO's C code; the driver runner calls fetch() from PHP once per row, which costs more when a result has many small values. A cheaper PDO API, not lower framework overhead. (Validation report: reports/validation.md.)  
 
 ### T6 — memory growth since connect, MB (Percona / MariaDB)
 
@@ -983,9 +1017,9 @@ open their own connections.
 | py-django-orm | default | 2.42 / 2.42 | n/a / n/a | n/a / n/a |
 | py-django-orm | tuned | 2.42 / 2.42 | n/a / n/a | n/a / n/a |
 | java-jdbctemplate | default | 48.4 / 47.9 | 44 / 50.1 | n/a / n/a |
-| java-jdbctemplate | tuned | 54.2 / 52.9 | 54.8 / 49.9 | n/a / n/a |
+| java-jdbctemplate | tuned | 54.2 / 52.9 | 54.8³¹ / 49.9³¹ | n/a / n/a |
 | java-jooq | default | 54.5 / 53.6 | 58.6 / 54.6 | n/a / n/a |
-| java-jooq | tuned | 55.9 / 59 | 54.2 / 62.5 | n/a / n/a |
+| java-jooq | tuned | 55.9 / 59 | 54.2³¹ / 62.5³¹ | n/a / n/a |
 | java-hibernate | default | 24.6 / 34.3 | n/a / n/a | n/a / n/a |
 | java-hibernate | tuned | 9.14 / 24 | n/a / n/a | n/a / n/a |
 | go-sqlx | default | 5.45 / 5.44 | n/a / n/a | n/a / n/a |
@@ -1021,3 +1055,4 @@ open their own connections.
 | rust-seaorm | tuned | 1.15 / 1.09 | n/a / n/a | n/a / n/a |
 
 ¹⁹ **Per-row ORM inserts.** Default config inserts model objects one INSERT per row (1,000,000 statements, one transaction per 1,000 rows), the ORM's usual idiom; the tuned config uses the framework's bulk insert (one multi-row INSERT per 1,000 rows). Sequel Model.create also re-reads each row after INSERT.  
+³¹ **Statement re-prepared on every call.** Connector/J's prepared-statement cache skips SQL longer than prepStmtCacheSqlLimit (256 characters by default); the 4,000-parameter INSERT is about 36 KB, so it is prepared on the server again on every call. Raising prepStmtCacheSqlLimit avoids it. (Validation report: reports/validation.md.)  

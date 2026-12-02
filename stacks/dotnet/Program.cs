@@ -147,7 +147,8 @@ static partial class P
         for (int rep = 0; rep < 20; rep++)
         {
             ck = 0;
-            using var r = cmd.ExecuteReader();
+            // EXP_SEQ=1 (validation experiment only): read with CommandBehavior.SequentialAccess, as Dapper does
+            using var r = Environment.GetEnvironmentVariable("EXP_SEQ") == "1" ? cmd.ExecuteReader(System.Data.CommandBehavior.SequentialAccess) : cmd.ExecuteReader();
             while (r.Read())
             {
                 if (bin) { var v = r.GetFieldValue<byte[]>(0); ck += Touch(v); bytes += v.Length; if (parse) JsonDocument.Parse(v).Dispose(); }

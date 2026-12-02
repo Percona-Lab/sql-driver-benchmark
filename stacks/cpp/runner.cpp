@@ -6,6 +6,7 @@ extern "C" {
 }
 #include <memory>
 #include <string>
+#include <charconv>
 #include <vector>
 #include <fstream>
 #ifdef MARIADB_CPP
@@ -176,13 +177,14 @@ static std::string esc(const std::string& s) {   // neither connector exposes an
 static std::string t6(sql::Connection* c) {
   if (g_variant == "sqltext") {
     std::unique_ptr<sql::Statement> st(c->createStatement());
-    std::string q; char num[64];
+    // efficient statement building: std::to_chars (shortest round-trip doubles) appended into one reserved string
+    std::string q; q.reserve(64 * 1024); char num[32];
+    auto put = [&](auto v) { auto r = std::to_chars(num, num + sizeof num, v); q.append(num, r.ptr); };
     for (int s0 = 1; s0 <= 1000000; s0 += 1000) {
-      q = "INSERT INTO t_bulk (id,a,b,c) VALUES ";
+      q.assign("INSERT INTO t_bulk (id,a,b,c) VALUES ");
       for (int i = s0; i < s0 + 1000; i++) {
-        snprintf(num, sizeof num, "%.17g", i * 0.5);
         if (i > s0) q += ',';
-        q += "(" + std::to_string(i) + "," + std::to_string(i * 3) + ",'" + esc(row_b(i)) + "'," + num + ")";
+        q += '('; put(i); q += ','; put(i * 3); q += ",'"; q += esc(row_b(i)); q += "',"; put(i * 0.5); q += ')';
       }
       st->execute(q);
     }

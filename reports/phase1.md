@@ -9,7 +9,7 @@ actually disabled; see "Corrections".
 All numbers are **client CPU per operation** (user + kernel, whole process, GC and JIT threads included), median of 5
 fresh processes, in steady state, shown as **Percona / MariaDB**; memory tables come from a separate memory pass.
 Interactive version: https://percona-lab.github.io/sql-driver-benchmark/ · Method: [SPEC.md](../SPEC.md) ·
-host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md).
+host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md) · anomalies checked and explained: [validation](validation.md).
 
 **Memory measures.** *Memory for the work* is the peak resident memory during a measured iteration minus the memory at its
 start. It reads near zero when a runtime keeps freed memory between iterations (Python's allocator, garbage-collected heaps),
@@ -24,16 +24,24 @@ once optimized code arrived, so the reported median mixed both. Every timed JIT 
 measured iteration more than 10% above the median of the last three → rerun with 10, 20, then 40 warm-up iterations), and
 the 90 earlier JIT cells whose median was more than 5% above their late-iteration level were rerun this way
 ([SPEC.md](../SPEC.md) section 6). Examples (Percona unless noted, before → after): MySqlConnector streamed rows
-480 → **120 ns/row**,
+480 → **113 ns/row**,
 MySql.Data 1,078 → 600 ns/row,
 Connector/J buffered rows on MariaDB 272 →
-160 ns/row, MariaDB Connector/J 1 KB documents on MariaDB
-1,107 → 399 ns/KB. A few JIT cells
+162 ns/row, MariaDB Connector/J 1 KB documents on MariaDB
+1,107 → 352 ns/KB. A few JIT cells
 still vary between or within processes (GC cycles, or different JIT outcomes per process); they carry the "noisy" note.
 The Node.js drivers' streamed results also changed: the runner consumed the driver's stream through an extra async
 generator (one more promise per row); it now iterates the driver's stream directly, as an application would (mysql2
-288 → 152 ns/row, mariadb
-165 → 91.5 ns/row).
+288 → 168 ns/row, mariadb
+165 → 91.2 ns/row).
+
+**Validation pass (2026-11-29 → 12-02).** Cases where a framework beat its driver, or a driver beat a lower-level library,
+were all checked; the measurement problems found were fixed and the affected cells rerun ([validation](validation.md)):
+.NET and Ruby YJIT optimize a method only after about 30 calls, so all short-iteration JIT cells were rerun with a minimum
+warm-up of 40 (.NET, Ruby), 20 (Node.js) or 10 (Java); Java 1k/10k/mixed documents with 40 and 15 measured iterations; the
+PHP driver runner, the C/C++/Go/Rust SQL-text inserts and a Ruby mysql2 runner bug were fixed. Now, for example,
+MySqlConnector wide rows cost 32.9 ns/cell and libmysqlclient builds a 1,000-row
+INSERT text for 99.5 µs.
 
 ## Earlier corrections
 
@@ -68,10 +76,10 @@ generator (one more promise per row); it now iterates the driver's stream direct
   call), 6.04 µs with `interpolateParams`.
 
 **Large result sets (1M ints, buffered text protocol)**
-- **MariaDB Connector/J 26.1 ns/row, cheaper than libmysqlclient
+- **MariaDB Connector/J 26.3 ns/row, cheaper than libmysqlclient
   (37.1 ns):** it keeps the raw bytes and converts only on `getInt()`, while
   libmysqlclient copies every row into its own structures (453 vs 736 instructions per row). Connector/J
-  268 ns.
+  161 ns.
 - **libmysqlclient over TLS: 78.3 ns/row** (two `SSL_read` calls per row);
   MariaDB Connector/C 38 ns.
 - Python: MariaDB Connector/Python 196 ns/row, mysqlclient
@@ -118,7 +126,7 @@ Superscript numbers mark results with a note; the notes follow each table.
 | java-connector-j | default | n/a³ / n/a³ | 71.6³ / 67.2³ | 1,527¹⁵ / 7,421¹ | n/a / n/a¹ | 4,233 / 9,653¹˒¹⁶ | n/a / n/a¹ | n/a / n/a |
 | java-connector-j | tuned | n/a³ / n/a³ | 55.4³ / 51.4³ | 1,392 / 7,562¹ | n/a / n/a¹ | 4,213 / 10,152¹ | n/a / n/a¹ | n/a / n/a |
 | java-mariadb-j | default | 40.1³ / 34.6³ | 57.1³ / 49.7³ | 1,466¹⁵ / 7,143¹ | n/a / n/a¹ | 1,630¹⁵ / 7,186¹ | n/a / n/a¹ | n/a / 146 |
-| java-mariadb-j | tuned | 53.6³ / 48.1³ | 71.5³ / 63.2³ | 1,512¹⁵ / 6,972¹˒¹⁵ | n/a / n/a¹ | 1,561¹⁵ / 7,047¹˒¹⁵ | n/a / n/a¹ | n/a / 161 |
+| java-mariadb-j | tuned | 53.6³˒³³ / 48.1³˒³³ | 71.5³˒³³ / 63.2³˒³³ | 1,512¹⁵˒³³ / 6,972¹˒¹⁵˒³³ | n/a³³ / n/a¹˒³³ | 1,561¹⁵˒³³ / 7,047¹˒¹⁵˒³³ | n/a³³ / n/a¹˒³³ | n/a³³ / 161³³ |
 | py-mysqlclient | default | 29.6³ / 28.9³ | 46.6³ / 44.4³ | 3,684² / 3,954¹˒² | n/a² / n/a¹˒² | 816 / 1,103¹ | n/a / n/a¹ | n/a / n/a |
 | py-mysql-connector-c | default | 42.4³ / 41.7³ | 65³ / 62.1³ | 3,730² / 4,004¹˒² | n/a² / n/a¹˒² | 856 / 1,148¹ | n/a / n/a¹ | n/a / n/a |
 | py-mariadb | default | 16.2³˒⁴ / 15³˒⁴ | 31.8³˒⁴ / 29.1³˒⁴ | 3,637²˒⁴ / 3,867¹˒²˒⁴ | n/a²˒⁴ / n/a¹˒²˒⁴ | 718⁴ / 1,011¹˒⁴ | n/a⁴ / n/a¹˒⁴ | n/a⁴ / 76⁴ |
@@ -133,6 +141,7 @@ Superscript numbers mark results with a note; the notes follow each table.
 ¹³ **PyMySQL enables TLS by default.** Without TLS options PyMySQL negotiates TLS whenever the server offers it, creating a TLS context and loading the system CA bundle on every connection (about 3.7 ms of CPU). The non-TLS results here pass ssl_disabled=True. An earlier version of this report showed PyMySQL's TLS-by-default cost as its plain connect cost; that was a mistake in the benchmark, corrected on 2026-11-21.  
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
+³³ **Options parsed by reflection.** MariaDB Connector/J parses its connection options by reflection on every connect, so a connection string with more options costs more client CPU. (Validation report: reports/validation.md.)  
 
 ### T2 — client CPU, µs/query (Percona / MariaDB)
 
@@ -165,10 +174,10 @@ Superscript numbers mark results with a note; the notes follow each table.
 | go-sql-driver | default | n/a / n/a | 85.7 / 85.5 | n/a / n/a | n/a / n/a | 101 / 100 | 103 / 105 |
 | go-sql-driver | tuned | n/a / n/a | 85.8 / 85.6 | n/a / n/a | n/a / n/a | 101 / 101 | 102 / 107 |
 | go-mysql | default | 69.3 / 69.8 | 65.7 / 65.9 | 83.4 / 83.1 | 84.3 / 85.7 | 78.7 / 81.4 | 80.6 / 83.9 |
-| java-connector-j | default | 253 / 254 | 143 / 143 | 268 / 160¹⁶ | 175¹⁵˒¹⁶ / 164¹⁶ | 149 / 149 | 150 / 148 |
-| java-connector-j | tuned | 223 / 220 | 121 / 121 | 233 / 130¹⁵˒¹⁶ | 172¹⁵˒¹⁶ / 135¹⁵˒¹⁶ | 120 / 120 | 125 / 120 |
-| java-mariadb-j | default | 33.3 / 31.9¹⁵ | 19.2 / 19.8 | 26.1 / 26.3 | 27.7¹⁵ / 27.5 | 16.7 / 16.6 | 19.2 / 19.4 |
-| java-mariadb-j | tuned | 33.3 / 33.5 | 19.5 / 19.2 | 26 / 26.4 | 25 / 28 | 16.5 / 16.7 | 19 / 19.4¹⁵ |
+| java-connector-j | default | 155¹⁶ / 152¹⁶ | 143 / 142 | 161¹⁶ / 162¹⁶ | 199¹⁵˒¹⁶ / 164¹⁶ | 148 / 145 | 151 / 146 |
+| java-connector-j | tuned | 125 / 120¹⁶ | 119 / 119 | 129 / 132¹⁵˒¹⁶ | 171¹⁵˒¹⁶ / 136¹⁵˒¹⁶ | 115 / 117 | 125 / 121 |
+| java-mariadb-j | default | 33.6 / 33.5 | 19.1 / 19.2 | 26.3 / 26.4 | 22.8 / 23.2 | 16.5 / 16.7 | 18.9 / 18.8 |
+| java-mariadb-j | tuned | 33.6 / 33.5 | 19.2 / 19.3 | 26.5 / 26.7 | 23.1 / 23.1 | 16.5 / 16.6 | 19.1 / 19 |
 | py-mysqlclient | default | n/a / n/a | n/a / n/a | 218 / 219 | 260 / 260 | 320 / 319 | 425 / 427 |
 | py-mysql-connector-c | default | 1,300 / 1,313 | 1,291 / 1,321 | 500 / 506 | 575 / 585 | 989 / 999 | 1,102 / 1,118 |
 | py-mariadb | default | 306 / 305 | 400 / 409 | 196 / 197 | 196 / 197 | 396 / 401 | 402 / 405 |
@@ -188,10 +197,10 @@ Superscript numbers mark results with a note; the notes follow each table.
 | go-sql-driver | default | 35.4 / 35.2 | 50.3 / 50.7 | 48.6 / 48.6 | 61.9 / 61.9 |
 | go-sql-driver | tuned | 35.4 / 35.3 | 50.4 / 51 | 48.3 / 48.5 | 61.4 / 61.6 |
 | go-mysql | default | 8.96 / 8.79 | 21.8 / 21.9 | 53.5 / 53 | 25.6 / 25.9 |
-| java-connector-j | default | 67.1 / 67.7 | 72.4 / 71.4 | 64.6¹⁵˒¹⁶ / 87.6¹⁵ | 87.3 / 87.4¹⁵ |
-| java-connector-j | tuned | 66.1 / 66.9 | 75.2 / 72.9 | 75.2¹⁵˒¹⁶ / 66.5¹⁵˒¹⁶ | 89 / 88.3 |
-| java-mariadb-j | default | 7.74¹⁵ / 7.39 | 8.74 / 8.47 | 24.6 / 24¹⁵˒¹⁶ | 30.1¹⁵˒¹⁶ / 30.6¹⁵˒¹⁶ |
-| java-mariadb-j | tuned | 7.69 / 7.61 | 8.54 / 8.65 | 23.7 / 24.6¹⁵ | 32.5 / 30.7 |
+| java-connector-j | default | 67.3 / 67.2¹⁶ | 72.7 / 72.7 | 66.1¹⁵˒¹⁶ / 62.5¹⁵˒¹⁶ | 88.6¹⁶ / 83.5¹⁵ |
+| java-connector-j | tuned | 64.3¹⁶ / 63.5 | 71.3 / 72.5 | 66.9¹⁵˒¹⁶ / 60.9¹⁵˒¹⁶ | 88 / 83.4¹⁵˒¹⁶ |
+| java-mariadb-j | default | 7.59¹⁵ / 7.93 | 8.42 / 8.33 | 23.7¹⁵˒¹⁶ / 22.2¹⁵˒¹⁶ | 32.2 / 32.1 |
+| java-mariadb-j | tuned | 7.53 / 7.43 | 8.69 / 8.49 | 21.4¹⁵˒¹⁶ / 23.2¹⁶ | 33 / 31.9 |
 | py-mysqlclient | default | n/a / n/a | 66.8 / 66.9 | n/a / n/a | 197 / 196 |
 | py-mysql-connector-c | default | 107 / 108 | 95.4 / 95.5 | 262 / 261 | 242 / 241 |
 | py-mariadb | default | 61.6 / 61.5 | 110 / 109 | 83.2 / 81.3 | 148 / 148 |
@@ -207,13 +216,13 @@ Superscript numbers mark results with a note; the notes follow each table.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | c-libmysqlclient | default | 241⁵ / 232 | 371⁵ / 353 | 231 / 237 | 218⁵ / 226 | 230 / 226 | 289⁵ / 284 | 284 / 283¹⁵ | 215⁵ / 193 | 193 / 191 | n/a⁵ / n/a |
 | c-mariadb-connc | default | 295⁵ / 274 | 429⁵ / 392 | 278 / 281 | 335⁵ / 303 | 305 / 312 | 367⁵ / 370 | 367 / 366¹⁵ | 276⁵ / 244 | 244 / 241 | n/a⁵ / n/a |
-| go-sql-driver | default | 184⁵ / 147 | 375⁵ / 388 | 148 / 147 | 332⁵ / 255 | 257 / 256 | 526⁵ / 480 | 485 / 485 | 264⁵ / 199 | 199 / 199 | 16,364⁵ / 17,641 |
-| go-sql-driver | tuned | 185⁵ / 147 | 373⁵ / 387 | 149 / 148 | 332⁵ / 254 | 257 / 257 | 522⁵ / 477 | 479 / 484 | 264⁵ / 199 | 199 / 199 | 16,378⁵ / 17,576 |
-| go-mysql | default | 237⁵ / 225 | 439⁵ / 403 | 223 / 226 | 349⁵˒¹⁵ / 265 | 266 / 268 | 424⁵ / 380 | 377 / 382 | 251⁵ / 204 | 196 / 201 | 14,796⁵ / 16,069 |
-| java-connector-j | default | 205⁵ / 208 | 435⁵ / 466 | 200 / 198 | 397⁵˒¹⁵ / 392 | 385¹⁵ / 376 | 555⁵˒¹⁵ / 1,601¹⁵ | 578¹⁵˒¹⁶ / 478¹⁵˒¹⁶ | 344⁵ / 336¹⁵ | 325¹⁵ / 308¹⁵ | n/a⁵ / n/a |
-| java-connector-j | tuned | 204⁵ / 209 | 436⁵ / 467 | 198 / 193 | 393⁵ / 384¹⁵˒¹⁶ | 371¹⁵ / 377¹⁵ | 544⁵˒¹⁵˒¹⁶ / 1,528¹⁵˒¹⁶ | 724¹⁵˒¹⁶ / 495¹⁵˒¹⁶ | 345⁵ / 331 | 313¹⁵ / 327¹⁵˒¹⁶ | n/a⁵ / n/a |
-| java-mariadb-j | default | 331⁵ / 363 | 588⁵ / 608 | 326 / 300 | 416⁵ / 402¹⁵ | 394 / 394¹⁵ | 454⁵˒¹⁵ / 385¹⁶ | 345¹⁵ / 399¹⁵ | 327⁵ / 312 | 299 / 311 | n/a⁵ / n/a |
-| java-mariadb-j | tuned | 350⁵ / 352 | 587⁵ / 604 | 330 / 330 | 414⁵ / 401¹⁵ | 372 / 368¹⁵ | 392⁵˒¹⁵ / 369¹⁵ | 509¹⁵ / 371¹⁵ | 328⁵ / 310 | 303¹⁵ / 298¹⁵ | n/a⁵ / n/a |
+| go-sql-driver | default | 184⁵ / 147 | 375⁵ / 388 | 148 / 147 | 332⁵ / 255 | 257 / 256 | 526⁵ / 480 | 485 / 485 | 264⁵ / 199 | 199 / 199 | 16,364⁵˒³⁶ / 17,641³⁶ |
+| go-sql-driver | tuned | 185⁵ / 147 | 373⁵ / 387 | 149 / 148 | 332⁵ / 254 | 257 / 257 | 522⁵ / 477 | 479 / 484 | 264⁵ / 199 | 199 / 199 | 16,378⁵˒³⁶ / 17,576³⁶ |
+| go-mysql | default | 237⁵ / 225 | 439⁵ / 403 | 223 / 226 | 349⁵˒¹⁵ / 265 | 266 / 268 | 424⁵ / 380 | 377 / 382 | 251⁵ / 204 | 196 / 201 | 14,796⁵˒³⁶ / 16,069³⁶ |
+| java-connector-j | default | 222⁵ / 208 | 446⁵ / 457 | 208 / 220¹⁵ | 290⁵˒¹⁶˒⁴⁰ / 293¹⁶˒⁴⁰ | 282¹⁶˒⁴⁰ / 282¹⁶˒⁴⁰ | 488⁵˒¹⁶˒⁴⁰ / 480¹⁵˒¹⁶˒⁴⁰ | 480¹⁵˒¹⁶˒⁴⁰ / 453¹⁶˒⁴⁰ | 256⁵˒¹⁶˒⁴⁰ / 298¹⁶˒⁴⁰ | 280¹⁶˒⁴⁰ / 289¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-connector-j | tuned | 225⁵ / 209 | 443⁵ / 458 | 197 / 198¹⁵ | 285⁵˒¹⁶˒⁴⁰ / 288¹⁶˒⁴⁰ | 277¹⁶˒⁴⁰ / 277¹⁶˒⁴⁰ | 460⁵˒¹⁶˒⁴⁰ / 460¹⁶˒⁴⁰ | 425¹⁵˒¹⁶˒⁴⁰ / 454¹⁶˒⁴⁰ | 248⁵˒¹⁶˒⁴⁰ / 298¹⁶˒⁴⁰ | 278¹⁶˒⁴⁰ / 287¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | default | 349⁵ / 375 | 593⁵ / 610 | 340 / 368 | 296⁵˒¹⁵˒¹⁶˒⁴⁰ / 241⁴⁰ | 231¹⁶˒⁴⁰ / 274⁴⁰ | 327⁵˒⁴⁰ / 362¹⁶˒⁴⁰ | 318¹⁶˒⁴⁰ / 352¹⁶˒⁴⁰ | 213⁵˒¹⁶˒⁴⁰ / 215¹⁶˒⁴⁰ | 194¹⁶˒⁴⁰ / 201¹⁶˒⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | tuned | 333⁵ / 371 | 581⁵ / 608 | 336 / 376 | 297⁵˒¹⁵˒¹⁶˒⁴⁰ / 240⁴⁰ | 232⁴⁰ / 275⁴⁰ | 328⁵˒⁴⁰ / 373⁴⁰ | 326¹⁶˒⁴⁰ / 344¹⁶˒⁴⁰ | 217⁵˒¹⁶˒⁴⁰ / 212⁴⁰ | 193¹⁶˒⁴⁰ / 200¹⁶˒⁴⁰ | n/a⁵ / n/a |
 | py-mysqlclient | default | 351⁵ / 354 | 477⁵ / 486 | 253 / 254 | 463⁵ / 462 | 349 / 350 | 736⁵ / 708 | 516 / 521 | 457⁵ / 349 | 232 / 232 | 3,962⁵ / 4,372 |
 | py-mysql-connector-c | default | 376⁵ / 386 | 501⁵ / 499 | 274 / 269 | 515⁵ / 509 | 399 / 393 | 1,604⁵ / 1,599 | 1,346 / 1,350 | 519⁵ / 403 | 281 / 281 | 3,999⁵ / 4,296 |
 | py-mariadb | default | 324⁵˒⁶ / 440 | 455⁵˒⁶ / 567 | 331 / 330 | 410⁵˒⁶ / 522 | 406 / 404 | 548⁵˒⁶ / 757 | 571 / 573 | 274⁵˒⁶ / 378 | 261 / 253 | 3,990⁵˒⁶ / 4,406 |
@@ -224,16 +233,18 @@ Superscript numbers mark results with a note; the notes follow each table.
 ⁶ **Returns JSON as bytes on Percona.** MariaDB Connector/Python returns Percona's JSON column as raw bytes (no UTF-8 decoding) but MariaDB's JSON column as a decoded string. Not comparable with other drivers or across servers.  
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
+³⁶ **Go GC pacing.** The bare driver process keeps almost no live heap, so Go's GC (which runs when the heap doubles) runs 868 times per iteration against 203 in GORM/sqlx, which keep more live data. The frameworks look cheaper for that reason. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — client CPU, µs/1000-row stmt (Percona / MariaDB)
 
 | stack | config | multiparam | sqltext | batch |
 |---|---|---|---|---|
-| c-libmysqlclient | default | 65.9 / 59 | 268 / 268 | n/a / n/a |
-| c-mariadb-connc | default | 54 / 53.2 | 249 / 250 | n/a⁸ / 59.1⁸ |
-| go-sql-driver | default | 312¹¹ / 310¹¹ | 259 / 257 | n/a / n/a |
-| go-sql-driver | tuned | 225 / 226 | 258 / 257 | n/a / n/a |
-| go-mysql | default | 277 / 269 | 282 / 280 | n/a / n/a |
+| c-libmysqlclient | default | 65.9 / 59 | 99.5 / 99.2 | n/a / n/a |
+| c-mariadb-connc | default | 54 / 53.2 | 88.5 / 87.9 | n/a⁸ / 59.1⁸ |
+| go-sql-driver | default | 312¹¹ / 310¹¹ | 113 / 113 | n/a / n/a |
+| go-sql-driver | tuned | 225 / 226 | 113 / 112 | n/a / n/a |
+| go-mysql | default | 277 / 269 | 123 / 122 | n/a / n/a |
 | java-connector-j | default | 397 / 389 | 108 / 105¹⁵ | 5,665⁹ / 5,505⁹ |
 | java-connector-j | tuned | 293 / 268 | 106 / 98¹⁵ | 1,504⁹ / 1,422⁹ |
 | java-mariadb-j | default | 132 / 131 | 81.6 / 80.1 | 3,957⁸ / 114⁸ |
@@ -298,13 +309,13 @@ Superscript numbers mark results with a note; the notes follow each table.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | c-libmysqlclient | default | 84.4⁵ / 74.5 | 84.4⁵ / 74.4 | 74.5 / 74.5 | 6.13⁵ / 6.63 | 6.63 / 6.63 | 0.5⁵ / 0.375 | 0.375 / 0.375 | 5.88⁵ / 4.88 | 4.88 / 4.88 | n/a⁵ / n/a |
 | c-mariadb-connc | default | 108⁵ / 96.9 | 108⁵ / 96.9 | 96.9 / 96.9 | 10.8⁵ / 9.81 | 9.81 / 9.81 | 0.828⁵ / 0.703 | 0.703 / 0.703 | 8.56⁵ / 7.69 | 7.69 / 7.69 | n/a⁵ / n/a |
-| go-sql-driver | default | 0.0547⁵ / 0.105 | 0⁵ / 0.516 | 0 / 0 | 0⁵ / 0.414 | 0.258 / 0.469 | 0.102⁵ / 0 | 0.266 / 0 | 0.137⁵ / 0.145 | 0 / 0.105 | 5.37⁵ / 0 |
-| go-sql-driver | tuned | 0⁵ / 0 | 0⁵ / 0.566 | 0 / 0 | 0⁵ / 0.262 | 0.348 / 0.328 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0.0625 | 0.109 / 0 | 1.65⁵ / 1 |
-| go-mysql | default | 0⁵ / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 5.06⁵ / 0.5 |
-| java-connector-j | default | 0⁵ / 0.0742 | 0⁵ / 0.0703 | 0 / 0 | 55⁵ / 41.1 | 40.6 / 39.8 | 0.0547⁵ / 0.391 | 0.156 / 0.715 | 31.9⁵ / 23.7 | 23.7 / 23.5 | n/a⁵ / n/a |
-| java-connector-j | tuned | 0⁵ / 0.0781 | 0⁵ / 0.0703 | 0 / 0 | 55.3⁵ / 43.9 | 44.3 / 43.9 | 0.102⁵ / 0.234 | 0.512 / 0 | 31.1⁵ / 22.9 | 23.3 / 23.8 | n/a⁵ / n/a |
-| java-mariadb-j | default | 421⁵ / 497 | 265⁵ / 85.7 | 249 / 279 | 124⁵ / 98.3 | 108 / 99.7 | 0⁵ / 0 | 0.148 / 0 | 81.5⁵ / 62.4 | 60.5 / 107 | n/a⁵ / n/a |
-| java-mariadb-j | tuned | 271⁵ / 528 | 181⁵ / 527 | 278 / 301 | 128⁵ / 104 | 103 / 95.7 | 0⁵ / 0.0625 | 0 / 0 | 76.2⁵ / 59.8 | 59.7 / 59.7 | n/a⁵ / n/a |
+| go-sql-driver | default | 0.0547⁵ / 0.105 | 0⁵ / 0.516 | 0 / 0 | 0⁵ / 0.414 | 0.258 / 0.469 | 0.102⁵ / 0 | 0.266 / 0 | 0.137⁵ / 0.145 | 0 / 0.105 | 5.37⁵˒³⁶ / 0³⁶ |
+| go-sql-driver | tuned | 0⁵ / 0 | 0⁵ / 0.566 | 0 / 0 | 0⁵ / 0.262 | 0.348 / 0.328 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0.0625 | 0.109 / 0 | 1.65⁵˒³⁶ / 1³⁶ |
+| go-mysql | default | 0⁵ / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 0⁵ / 0 | 0 / 0 | 5.06⁵˒³⁶ / 0.5³⁶ |
+| java-connector-j | default | 0⁵ / 0.0742 | 0⁵ / 0.0703 | 0 / 0 | 55⁵˒⁴⁰ / 41.1⁴⁰ | 40.6⁴⁰ / 39.8⁴⁰ | 0.0547⁵˒⁴⁰ / 0.391⁴⁰ | 0.156⁴⁰ / 0.715⁴⁰ | 31.9⁵˒⁴⁰ / 23.7⁴⁰ | 23.7⁴⁰ / 23.5⁴⁰ | n/a⁵ / n/a |
+| java-connector-j | tuned | 0⁵ / 0.0781 | 0⁵ / 0.0703 | 0 / 0 | 55.3⁵˒⁴⁰ / 43.9⁴⁰ | 44.3⁴⁰ / 43.9⁴⁰ | 0.102⁵˒⁴⁰ / 0.234⁴⁰ | 0.512⁴⁰ / 0⁴⁰ | 31.1⁵˒⁴⁰ / 22.9⁴⁰ | 23.3⁴⁰ / 23.8⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | default | 421⁵ / 497 | 265⁵ / 85.7 | 249 / 279 | 124⁵˒⁴⁰ / 98.3⁴⁰ | 108⁴⁰ / 99.7⁴⁰ | 0⁵˒⁴⁰ / 0⁴⁰ | 0.148⁴⁰ / 0⁴⁰ | 81.5⁵˒⁴⁰ / 62.4⁴⁰ | 60.5⁴⁰ / 107⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | tuned | 271⁵ / 528 | 181⁵ / 527 | 278 / 301 | 128⁵˒⁴⁰ / 104⁴⁰ | 103⁴⁰ / 95.7⁴⁰ | 0⁵˒⁴⁰ / 0.0625⁴⁰ | 0⁴⁰ / 0⁴⁰ | 76.2⁵˒⁴⁰ / 59.8⁴⁰ | 59.7⁴⁰ / 59.7⁴⁰ | n/a⁵ / n/a |
 | py-mysqlclient | default | 332⁵ / 275 | 299⁵ / 312 | 293 / 275 | 32.2⁵ / 29.2 | 29.2 / 29.2 | 2.94⁵ / 0 | 0 / 0 | 26.2⁵ / 0 | 0.0664 / 0 | 32.3⁵ / 29.2 |
 | py-mysql-connector-c | default | 214⁵ / 194 | 215⁵ / 194 | 194 / 194 | 21.3⁵ / 19.3 | 19.3 / 19.3 | 1.81⁵ / 0.938 | 0.688 / 0.688 | 17.3⁵ / 0.562 | 0.465 / 0.465 | 21.2⁵ / 19.3 |
 | py-mariadb | default | 323⁵˒⁶ / 293 | 323⁵˒⁶ / 292 | 292 / 293 | 32.4⁵˒⁶ / 29.6 | 29.4 / 29.6 | 0.523⁵˒⁶ / 0 | 0 / 0 | 6.02⁵˒⁶ / 0.625 | 1.52 / 0.375 | 32.5⁵˒⁶ / 29.6 |
@@ -313,6 +324,8 @@ Superscript numbers mark results with a note; the notes follow each table.
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ⁶ **Returns JSON as bytes on Percona.** MariaDB Connector/Python returns Percona's JSON column as raw bytes (no UTF-8 decoding) but MariaDB's JSON column as a decoded string. Not comparable with other drivers or across servers.  
+³⁶ **Go GC pacing.** The bare driver process keeps almost no live heap, so Go's GC (which runs when the heap doubles) runs 868 times per iteration against 203 in GORM/sqlx, which keep more live data. The frameworks look cheaper for that reason. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — memory for the work, MB (Percona / MariaDB)
 
@@ -320,9 +333,9 @@ Superscript numbers mark results with a note; the notes follow each table.
 |---|---|---|---|---|
 | c-libmysqlclient | default | 0 / 0 | 0 / 0 | n/a / n/a |
 | c-mariadb-connc | default | 0.688 / 0.688 | 0 / 0 | n/a⁸ / 0⁸ |
-| go-sql-driver | default | 0¹¹ / 0¹¹ | 0.117 / 0 | n/a / n/a |
-| go-sql-driver | tuned | 0 / 0 | 0.453 / 0.344 | n/a / n/a |
-| go-mysql | default | 0.441 / 0.379 | 0.305 / 0 | n/a / n/a |
+| go-sql-driver | default | 0¹¹ / 0¹¹ | 0 / 0 | n/a / n/a |
+| go-sql-driver | tuned | 0 / 0 | 0 / 0 | n/a / n/a |
+| go-mysql | default | 0.441 / 0.379 | 0.0586 / 0.0625 | n/a / n/a |
 | java-connector-j | default | 0.852 / 0.742 | 0 / 0.109 | 0.0664⁹ / 0.191⁹ |
 | java-connector-j | tuned | 0.172 / 0.387 | 0 / 0 | 0⁹ / 0⁹ |
 | java-mariadb-j | default | 0.0586 / 0.0898 | 0 / 0.082 | 0.0508⁸ / 0.25⁸ |
@@ -386,13 +399,13 @@ Superscript numbers mark results with a note; the notes follow each table.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | c-libmysqlclient | default | 108⁵ / 97.9 | 108⁵ / 97.8 | 97.9 / 97.9 | 10.8⁵ / 9.84 | 9.83 / 9.84 | 1.08⁵ / 0.953 | 0.949 / 0.953 | 8.95⁵ / 8.17 | 8.18 / 8.17 | n/a⁵ / n/a |
 | c-mariadb-connc | default | 109⁵ / 98.8 | 109⁵ / 98.8 | 98.8 / 98.8 | 11⁵ / 10 | 10 / 10 | 1⁵ / 0.875 | 0.879 / 0.875 | 8.95⁵ / 8.06 | 8.07 / 8.06 | n/a⁵ / n/a |
-| go-sql-driver | default | 5.19⁵ / 5.6 | 5.45⁵ / 6.06 | 5.45 / 5.42 | 5.27⁵ / 5.84 | 5.9 / 5.89 | 5.56⁵ / 4.97 | 5.22 / 5.15 | 5.36⁵ / 5.94 | 5.92 / 5.77 | 11.2⁵ / 6.91 |
-| go-sql-driver | tuned | 5.32⁵ / 5.35 | 5.45⁵ / 5.64 | 5.56 / 5.45 | 5.27⁵ / 5.83 | 5.84 / 5.87 | 5.53⁵ / 4.94 | 4.92 / 5.16 | 5.36⁵ / 5.54 | 5.94 / 5.6 | 8.52⁵ / 6.86 |
-| go-mysql | default | 722⁵ / 668 | 722⁵ / 668 | 668 / 668 | 76.1⁵ / 65.1 | 65.1 / 65.4 | 7.5⁵ / 7.83 | 7.48 / 7.48 | 64.8⁵ / 49.6 | 49.7 / 49.6 | 62.9⁵ / 55.6 |
-| java-connector-j | default | 2,008⁵ / 2,032 | 2,008⁵ / 2,018 | 1,977 / 1,998 | 868⁵ / 456 | 463 / 969 | 27.8⁵ / 27.1 | 28 / 28.2 | 497⁵ / 912 | 533 / 558 | n/a⁵ / n/a |
-| java-connector-j | tuned | 2,008⁵ / 2,034 | 2,010⁵ / 2,019 | 1,980 / 1,979 | 866⁵ / 669 | 920 / 975 | 27.2⁵ / 26.6 | 28.4 / 28.5 | 502⁵ / 427 | 533 / 1,056 | n/a⁵ / n/a |
-| java-mariadb-j | default | 1,898⁵ / 1,543 | 1,697⁵ / 1,870 | 1,844 / 1,843 | 1,132⁵ / 904 | 1,918 / 1,933 | 32.3⁵ / 32.5 | 32.6 / 31.9 | 1,241⁵ / 992 | 991 / 1,929 | n/a⁵ / n/a |
-| java-mariadb-j | tuned | 1,898⁵ / 1,571 | 1,683⁵ / 1,907 | 1,843 / 1,842 | 1,147⁵ / 1,746 | 1,737 / 1,021 | 32.3⁵ / 32.2 | 32.1 / 31.7 | 1,914⁵ / 1,035 | 978 / 977 | n/a⁵ / n/a |
+| go-sql-driver | default | 5.19⁵ / 5.6 | 5.45⁵ / 6.06 | 5.45 / 5.42 | 5.27⁵ / 5.84 | 5.9 / 5.89 | 5.56⁵ / 4.97 | 5.22 / 5.15 | 5.36⁵ / 5.94 | 5.92 / 5.77 | 11.2⁵˒³⁶ / 6.91³⁶ |
+| go-sql-driver | tuned | 5.32⁵ / 5.35 | 5.45⁵ / 5.64 | 5.56 / 5.45 | 5.27⁵ / 5.83 | 5.84 / 5.87 | 5.53⁵ / 4.94 | 4.92 / 5.16 | 5.36⁵ / 5.54 | 5.94 / 5.6 | 8.52⁵˒³⁶ / 6.86³⁶ |
+| go-mysql | default | 722⁵ / 668 | 722⁵ / 668 | 668 / 668 | 76.1⁵ / 65.1 | 65.1 / 65.4 | 7.5⁵ / 7.83 | 7.48 / 7.48 | 64.8⁵ / 49.6 | 49.7 / 49.6 | 62.9⁵˒³⁶ / 55.6³⁶ |
+| java-connector-j | default | 2,008⁵ / 2,032 | 2,008⁵ / 2,018 | 1,977 / 1,998 | 868⁵˒⁴⁰ / 456⁴⁰ | 463⁴⁰ / 969⁴⁰ | 27.8⁵˒⁴⁰ / 27.1⁴⁰ | 28⁴⁰ / 28.2⁴⁰ | 497⁵˒⁴⁰ / 912⁴⁰ | 533⁴⁰ / 558⁴⁰ | n/a⁵ / n/a |
+| java-connector-j | tuned | 2,008⁵ / 2,034 | 2,010⁵ / 2,019 | 1,980 / 1,979 | 866⁵˒⁴⁰ / 669⁴⁰ | 920⁴⁰ / 975⁴⁰ | 27.2⁵˒⁴⁰ / 26.6⁴⁰ | 28.4⁴⁰ / 28.5⁴⁰ | 502⁵˒⁴⁰ / 427⁴⁰ | 533⁴⁰ / 1,056⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | default | 1,898⁵ / 1,543 | 1,697⁵ / 1,870 | 1,844 / 1,843 | 1,132⁵˒⁴⁰ / 904⁴⁰ | 1,918⁴⁰ / 1,933⁴⁰ | 32.3⁵˒⁴⁰ / 32.5⁴⁰ | 32.6⁴⁰ / 31.9⁴⁰ | 1,241⁵˒⁴⁰ / 992⁴⁰ | 991⁴⁰ / 1,929⁴⁰ | n/a⁵ / n/a |
+| java-mariadb-j | tuned | 1,898⁵ / 1,571 | 1,683⁵ / 1,907 | 1,843 / 1,842 | 1,147⁵˒⁴⁰ / 1,746⁴⁰ | 1,737⁴⁰ / 1,021⁴⁰ | 32.3⁵˒⁴⁰ / 32.2⁴⁰ | 32.1⁴⁰ / 31.7⁴⁰ | 1,914⁵˒⁴⁰ / 1,035⁴⁰ | 978⁴⁰ / 977⁴⁰ | n/a⁵ / n/a |
 | py-mysqlclient | default | 333⁵ / 313 | 333⁵ / 313 | 313 / 313 | 32.5⁵ / 29.6 | 29.5 / 29.6 | 3.31⁵ / 3.48 | 3.49 / 3.49 | 26.7⁵ / 26.7 | 28 / 26.7 | 32.6⁵ / 29.7 |
 | py-mysql-connector-c | default | 215⁵ / 195 | 215⁵ / 195 | 195 / 195 | 21.5⁵ / 19.6 | 19.6 / 19.6 | 2.07⁵ / 1.92 | 2.03 / 2.04 | 17.6⁵ / 16.2 | 16.2 / 16.2 | 21.6⁵ / 19.6 |
 | py-mariadb | default | 323⁵˒⁶ / 294 | 323⁵˒⁶ / 294 | 294 / 294 | 32.6⁵˒⁶ / 29.8 | 29.6 / 29.8 | 3.25⁵˒⁶ / 3.09 | 3.09 / 3.1 | 26.7⁵˒⁶ / 24.9 | 24.5 / 24.6 | 32.7⁵˒⁶ / 29.9 |
@@ -401,16 +414,18 @@ Superscript numbers mark results with a note; the notes follow each table.
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ⁶ **Returns JSON as bytes on Percona.** MariaDB Connector/Python returns Percona's JSON column as raw bytes (no UTF-8 decoding) but MariaDB's JSON column as a decoded string. Not comparable with other drivers or across servers.  
+³⁶ **Go GC pacing.** The bare driver process keeps almost no live heap, so Go's GC (which runs when the heap doubles) runs 868 times per iteration against 203 in GORM/sqlx, which keep more live data. The frameworks look cheaper for that reason. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — memory growth since connect, MB (Percona / MariaDB)
 
 | stack | config | multiparam | sqltext | batch |
 |---|---|---|---|---|
-| c-libmysqlclient | default | 2.07 / 2.06 | 0.168 / 0.168 | n/a / n/a |
-| c-mariadb-connc | default | 0.879 / 0.875 | 0.0938 / 0.0898 | n/a⁸ / 0.148⁸ |
-| go-sql-driver | default | 5.56¹¹ / 5.57¹¹ | 5.56 / 5.69 | n/a / n/a |
-| go-sql-driver | tuned | 5.54 / 5.31 | 5.81 / 5.68 | n/a / n/a |
-| go-mysql | default | 5.29 / 5.3 | 5.59 / 5.67 | n/a / n/a |
+| c-libmysqlclient | default | 2.07 / 2.06 | 0.168 / 0.172 | n/a / n/a |
+| c-mariadb-connc | default | 0.879 / 0.875 | 0.0977 / 0.0938 | n/a⁸ / 0.148⁸ |
+| go-sql-driver | default | 5.56¹¹ / 5.57¹¹ | 5.45 / 5.14 | n/a / n/a |
+| go-sql-driver | tuned | 5.54 / 5.31 | 5.14 / 5.49 | n/a / n/a |
+| go-mysql | default | 5.29 / 5.3 | 5.37 / 5.37 | n/a / n/a |
 | java-connector-j | default | 55.5 / 51.4 | 47.8 / 43.2 | 34.9⁹ / 33.4⁹ |
 | java-connector-j | tuned | 50.1 / 73.3 | 47.5 / 46.2 | 52.8⁹ / 53.9⁹ |
 | java-mariadb-j | default | 34.8 / 34.9 | 37 / 36.3 | 40.4⁸ / 39.5⁸ |

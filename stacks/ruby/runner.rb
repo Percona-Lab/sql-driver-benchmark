@@ -16,18 +16,21 @@ class Mysql2Ad
   end
   def close(c) = c.close
   def opts(streamed = false) = TUNED ? { as: :array, cache_rows: false, stream: streamed } : { stream: streamed, cache_rows: !streamed }
+  # prepared statements: mysql2 always caches non-streamed rows and warns (to stderr, on every call) if cache_rows: false
+  # is passed, so the tuned options there are arrays only
+  def popts(streamed = false) = TUNED ? { as: :array, stream: streamed } : { stream: streamed, cache_rows: !streamed }
   def query(c, sql, streamed: false) = c.query(sql, **opts(streamed))
   def lookup(c, variant, ids)
     s = 0
     case variant
     when "literal" then ids.each { |id| s += first(c.query("SELECT v FROM t_int WHERE id = #{id}", **opts)) }
     when "param" then raise NA, "mysql2 has no client-side parameter binding (only escape + string building)"
-    else st = c.prepare("SELECT v FROM t_int WHERE id = ?"); ids.each { |id| s += first(st.execute(id, **opts)) }; st.close
+    else st = c.prepare("SELECT v FROM t_int WHERE id = ?"); ids.each { |id| s += first(st.execute(id, **popts)) }; st.close
     end
     s
   end
   def first(r) = (row = r.first; row.is_a?(Array) ? row[0] : row.values[0])
-  def binary(c, sql, streamed) = (st = c.prepare(sql); [st.execute(**opts(streamed)), st])
+  def binary(c, sql, streamed) = (st = c.prepare(sql); [st.execute(**popts(streamed)), st])
   def escape(c, s) = "'#{c.escape(s)}'"
   def multiparam(c, sql) = (st = c.prepare(sql); yield(->(p) { st.execute(*p) }); st.close)
   def cipher(c) = (r = c.query("SHOW SESSION STATUS LIKE 'Ssl_cipher'", as: :array).first; r && !r[1].to_s.empty? ? r[1] : "none")

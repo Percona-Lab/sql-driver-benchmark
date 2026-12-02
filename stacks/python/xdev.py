@@ -148,7 +148,11 @@ def rowb(i): return ("o'k-" if i % 10 == 0 else "name-") + str(i)
 
 def t6(s):
     global ops
-    if V == "sqltext": na("the X DevAPI has no escaping function (app-built SQL text)")
+    if V == "sqltext":   # the X DevAPI has no escaping function: the application escapes (as the Rust, JDBC and ODBC runners do)
+        esc = lambda v: v.replace("\\", "\\\\").replace("'", "\\'")
+        for b0 in range(1, 1000001, 1000):
+            rows(s, "INSERT INTO t_bulk (id,a,b,c) VALUES " + ",".join(f"({i},{i * 3},'{esc(rowb(i))}',{i * 0.5!r})" for i in range(b0, b0 + 1000)))
+        ops = 1000; return ""
     if V == "multiparam":
         na("mysqlx-connector-python 26.10 cannot bind a Python float (AttributeError in build_value); the CRUD insert (batch) handles them")
         st = s.sql("INSERT INTO t_bulk (id,a,b,c) VALUES " + ",".join(["(?,?,?,?)"] * 1000))

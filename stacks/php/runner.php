@@ -59,24 +59,18 @@ class Mysqli_ {
     }
     function close($c) { $c->close(); }
     function exec($c, $sql) { $c->query($sql); }
-    function rows($c, $sql, $streamed = false, $binary = false) {  // returns [iterable rows (numeric arrays), column types]
+    // run a query; the tests fetch from the handle inline (no generator or per-row callback, as an application would)
+    function run($c, $sql, $streamed = false, $binary = false) {  // [handle, kind, column types, column names]
         global $TUNED;
         if ($binary) {
             $st = $c->prepare($sql); $st->execute();
-            if ($streamed) {  // unbuffered binary: bind_result + fetch
-                $meta = $st->result_metadata(); $types = array_map(fn($f) => $f->type, $meta->fetch_fields());
-                $row = array_fill(0, count($types), null); $refs = []; foreach ($row as $k => &$v) $refs[] = &$v;
-                $st->bind_result(...$refs);
-                $gen = (function () use ($st, &$row) { while ($st->fetch()) yield array_values($row); $st->close(); })();
-                return [$gen, $types];
-            }
+            if ($streamed) { $meta = $st->result_metadata(); return [$st, "my_bind", array_map(fn($f) => $f->type, $meta->fetch_fields()), []]; }
             $r = $st->get_result();
         } else $r = $c->query($sql, $streamed ? MYSQLI_USE_RESULT : MYSQLI_STORE_RESULT);
-        $types = array_map(fn($f) => $f->type, $r->fetch_fields());
-        $gen = $TUNED ? (function () use ($r) { while ($x = $r->fetch_row()) yield $x; $r->free(); })()
-                      : (function () use ($r) { while ($x = $r->fetch_assoc()) yield array_values($x); $r->free(); })();
-        return [$gen, $types];
+        $f = $r->fetch_fields();
+        return [$r, $TUNED ? "my_row" : "my_assoc", array_map(fn($x) => $x->type, $f), array_map(fn($x) => $x->name, $f)];
     }
+    function done($c, $h, $kind) { $kind === "my_bind" ? $h->close() : $h->free(); }
     function intType($t) { return in_array($t, INT_T, true); }
     function strType($t) { return in_array($t, STR_T, true); }
     function lookup($c, $variant, $ids) {
@@ -121,18 +115,17 @@ class Pdo_ {
     }
     function close($c) { $c = null; }
     function exec($c, $sql) { $c->query($sql)->fetchAll(); }   // consume any result so the connection stays usable
-    function rows($c, $sql, $streamed = false, $binary = false) {
-        global $TUNED;
+    // run a query; default fetch mode FETCH_BOTH (tuned: FETCH_NUM); the tests read columns by position
+    function run($c, $sql, $streamed = false, $binary = false) {  // [handle, kind, column types, column names]
         $M = class_exists("Pdo\\Mysql") ? "Pdo\\Mysql::" : "PDO::MYSQL_";
         $c->setAttribute(constant($M . "ATTR_USE_BUFFERED_QUERY"), !$streamed);
-        $st = $binary ? $c->prepare($sql) : null;
-        if ($binary) $st->execute(); else $st = $c->query($sql);
+        if ($binary) { $st = $c->prepare($sql); $st->execute(); } else $st = $c->query($sql);
         $types = []; for ($i = 0; $i < $st->columnCount(); $i++) $types[] = $st->getColumnMeta($i)["native_type"] ?? "";
-        $gen = $TUNED ? (function () use ($st, $c, $M) { while ($x = $st->fetch()) yield $x; $st->closeCursor(); $c->setAttribute(constant($M . "ATTR_USE_BUFFERED_QUERY"), true); })()
-                      : (function () use ($st, $c, $M) {  // FETCH_BOTH (PDO default): use the numeric half
-                            while ($x = $st->fetch()) { $n = []; foreach ($x as $k => $v) if (is_int($k)) $n[] = $v; yield $n; }
-                            $st->closeCursor(); $c->setAttribute(constant($M . "ATTR_USE_BUFFERED_QUERY"), true); })();
-        return [$gen, $types];
+        return [$st, "pdo", $types, []];
+    }
+    function done($c, $h, $kind) {
+        $h->closeCursor(); $M = class_exists("Pdo\\Mysql") ? "Pdo\\Mysql::" : "PDO::MYSQL_";
+        $c->setAttribute(constant($M . "ATTR_USE_BUFFERED_QUERY"), true);
     }
     function intType($t) { return in_array($t, PDO_INT, true); }
     function strType($t) { return in_array($t, PDO_STR, true); }
@@ -162,31 +155,57 @@ function t1mode() { global $V; return str_starts_with($V, "tls-verify") ? "verif
 function t1($c) { global $D, $V, $ops; $tls = t1mode(); $n = $tls === "off" ? 5000 : 2000;
     for ($i = 0; $i < $n; $i++) $D->close($D->connect($tls, $V === "socket")); $ops = $n; return $n; }
 function t2($c) { global $D, $V, $ops, $IDS; $ops = count($IDS); return $D->lookup($c, $V, $IDS); }
-function t3($c) { global $D, $V, $ops; [$rows] = $D->rows($c, "SELECT v FROM t_int", str_contains($V, "streamed"), str_starts_with($V, "binary"));
-    $s = 0; foreach ($rows as $r) $s += (int)$r[0]; $ops = 1000000; return $s; }
+function t3($c) {
+    global $D, $V, $ops;
+    [$h, $k] = $D->run($c, "SELECT v FROM t_int", str_contains($V, "streamed"), str_starts_with($V, "binary"));
+    $s = 0;
+    if ($k === "pdo") { while ($x = $h->fetch()) $s += (int)$x[0]; }
+    elseif ($k === "my_row") { while ($x = $h->fetch_row()) $s += (int)$x[0]; }
+    elseif ($k === "my_assoc") { while ($x = $h->fetch_assoc()) $s += (int)$x["v"]; }
+    else { $v = 0; $h->bind_result($v); while ($h->fetch()) $s += $v; }
+    $D->done($c, $h, $k); $ops = 1000000; return $s;
+}
 function t4($c) {
     global $D, $V, $ops;
-    [$rows, $types] = $D->rows($c, str_starts_with($V, "int") ? "SELECT * FROM t_wide_int" : "SELECT * FROM t_wide_mix", false, str_ends_with($V, "binary"));
+    [$h, $k, $types, $names] = $D->run($c, str_starts_with($V, "int") ? "SELECT * FROM t_wide_int" : "SELECT * FROM t_wide_mix", false, str_ends_with($V, "binary"));
     $n = count($types); $isInt = []; $isStr = [];
     for ($i = 0; $i < $n; $i++) { $isInt[$i] = $D->intType($types[$i]); $isStr[$i] = $D->strType($types[$i]); }
     $nn = $isum = $slen = $cnt = 0;
-    foreach ($rows as $r) {
-        $cnt++;
-        for ($i = 1; $i < $n; $i++) {
-            $v = $r[$i]; if ($v === null) continue; $nn++;
-            if ($isInt[$i]) $isum += (int)$v; elseif ($isStr[$i]) $slen += strlen($v);
+    if ($k === "my_assoc") {   // associative rows (mysqli default): columns by name
+        while ($x = $h->fetch_assoc()) {
+            $cnt++;
+            for ($i = 1; $i < $n; $i++) {
+                $v = $x[$names[$i]]; if ($v === null) continue; $nn++;
+                if ($isInt[$i]) $isum += (int)$v; elseif ($isStr[$i]) $slen += strlen($v);
+            }
+        }
+    } else {                   // PDO (FETCH_BOTH / FETCH_NUM) and mysqli fetch_row: columns by position
+        while ($x = ($k === "pdo" ? $h->fetch() : $h->fetch_row())) {
+            $cnt++;
+            for ($i = 1; $i < $n; $i++) {
+                $v = $x[$i]; if ($v === null) continue; $nn++;
+                if ($isInt[$i]) $isum += (int)$v; elseif ($isStr[$i]) $slen += strlen($v);
+            }
         }
     }
-    $ops = $cnt * 100; return $nn + $isum + $slen;
+    $D->done($c, $h, $k); $ops = $cnt * 100; return $nn + $isum + $slen;
 }
 function touch_($v) { $n = strlen($v); $c = $n; for ($i = 0; $i < $n; $i += 64) $c += ord($v[$i]); return $c; }
 function t5sql() { global $V; [$cls, $col] = explode("-", $V, 2); $parse = str_ends_with($col, "-parse");
     $col = preg_replace('/-parse$/', "", $col); return ["SELECT $col FROM t_blob WHERE size_class = '$cls' ORDER BY id", $parse]; }
+function allrows($c, $sql) {   // setup and checksums only (not timed): every row as a numeric array
+    global $D; [$h, $k] = $D->run($c, $sql); $out = [];
+    if ($k === "pdo") { while ($x = $h->fetch(PDO::FETCH_NUM)) $out[] = $x; }
+    else { while ($x = $h->fetch_row()) $out[] = $x; }
+    $D->done($c, $h, $k); return $out;
+}
 function t5($c) {
     global $D, $ops; [$sql, $parse] = t5sql(); $ck = $bytes = 0;
     for ($rep = 0; $rep < 20; $rep++) {
-        $ck = 0; [$rows] = $D->rows($c, $sql);
-        foreach ($rows as $r) { $v = $r[0]; $ck += touch_($v); $bytes += strlen($v); if ($parse) json_decode($v); }
+        $ck = 0; [$h, $k, , $names] = $D->run($c, $sql);
+        if ($k === "my_assoc") { $col = $names[0]; while ($x = $h->fetch_assoc()) { $v = $x[$col]; $ck += touch_($v); $bytes += strlen($v); if ($parse) json_decode($v); } }
+        else { while ($x = ($k === "pdo" ? $h->fetch() : $h->fetch_row())) { $v = $x[0]; $ck += touch_($v); $bytes += strlen($v); if ($parse) json_decode($v); } }
+        $D->done($c, $h, $k);
     }
     $ops = intdiv($bytes, 1024); return $ck;
 }
@@ -210,7 +229,7 @@ function floor_($c) {
     global $A, $D, $ops, $FLOOR;
     if ($A["test"] === "T3") { $FLOOR ??= array_map(fn($i) => [(($i + 1) * 7919) % 1000003], range(0, 999999));
         $s = 0; foreach ($FLOOR as $r) $s += $r[0]; $ops = 1000000; return $s; }
-    if ($A["test"] === "T5") { if ($FLOOR === null) { [$rows] = $D->rows($c, t5sql()[0]); $FLOOR = []; foreach ($rows as $r) $FLOOR[] = $r[0]; }
+    if ($A["test"] === "T5") { if ($FLOOR === null) { $FLOOR = []; foreach (allrows($c, t5sql()[0]) as $r) $FLOOR[] = $r[0]; }
         $ck = $b = 0; for ($rep = 0; $rep < 20; $rep++) { $ck = 0; foreach ($FLOOR as $v) { $ck += touch_($v); $b += strlen($v); } }
         $ops = intdiv($b, 1024); return $ck; }
     throw new NA("floor defined for T3 and T5 in PHP");
@@ -238,7 +257,7 @@ function main() {
         if ($i < $A["warmup"]) { $fn($c); continue; }
         $m = new Meter(); $m->begin(); $ck = $fn($c); $r = $m->end($ck);
         if ($A["test"] === "T6" && !$A["floor"]) {
-            [$rows] = $D->rows($c, "SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk");
+            $rows = allrows($c, "SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk");
             foreach ($rows as $x) $r["checksum"] = implode(":", array_map(fn($v) => (string)(int)$v, $x));
         }
         $iters[] = $r;

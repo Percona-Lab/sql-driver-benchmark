@@ -17,7 +17,7 @@ check, timed runs with counters, a memory pass and a profiling pass). Eleven dri
 All numbers are **client CPU per operation** (user + kernel, whole process, GC and JIT threads included), median of 5
 fresh processes, in steady state, shown as **Percona / MariaDB**; memory tables come from a separate memory pass.
 Interactive version: https://percona-lab.github.io/sql-driver-benchmark/ · Method: [SPEC.md](../SPEC.md) ·
-host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md).
+host pitfalls we found and fixed: [measurement-pitfalls](../docs/measurement-pitfalls.md) · anomalies checked and explained: [validation](validation.md).
 
 **Memory measures.** *Memory for the work* is the peak resident memory during a measured iteration minus the memory at its
 start. It reads near zero when a runtime keeps freed memory between iterations (Python's allocator, garbage-collected heaps),
@@ -35,8 +35,8 @@ ratio is Tier 3 ÷ comparison.
 | py-asyncmy | py-mysqlclient (asyncmy (Cython) vs the fastest sync Python driver) | 156 vs 46.6 (3.3×) | 11.1 vs 6.4 (1.7×) | 134 vs 218 (0.6×) | 67.8 vs 320 (0.2×) | 95.8 vs 197 (0.5×) | 1,057 vs 1,811 (0.6×) |
 | py-mysqlx | py-mysql-connector-pure (same vendor, X Protocol vs classic protocol, both pure Python) | 381 vs 128 (3.0×) | 35.7 vs 26.2 (1.4×) | 4,670 vs 2,446 (1.9×) | 4,257 vs 3,743 (1.1×) | 944 vs 469 (2.0×) | – |
 | rust-mysql-async | rust-mysql (same authors and protocol code (mysql_common), async vs sync) | 31.2 vs 34.1 (0.9×) | 5.48 vs 4.37 (1.3×) | 247 vs 89.4 (2.8×) | 242 vs 91 (2.7×) | 37.2 vs 36.9 (1.0×) | 77.7 vs 75.9 (1.0×) |
-| java-r2dbc-mysql | java-connector-j (R2DBC vs JDBC for MySQL) | 69.9 vs 71.6 (1.0×) | 10.2 vs 6.83 (1.5×) | 360 vs 268 (1.3×) | 329 vs 149 (2.2×) | 101 vs 87.3 (1.2×) | 449 vs 397 (1.1×) |
-| java-r2dbc-mariadb | java-mariadb-j (R2DBC vs JDBC from MariaDB) | 160 vs 57.1 (2.8×) | 9.84 vs 4.22 (2.3×) | 267 vs 26.1 (10.3×) | 241 vs 16.7 (14.5×) | 74.6 vs 30.1 (2.5×) | 237 vs 132 (1.8×) |
+| java-r2dbc-mysql | java-connector-j (R2DBC vs JDBC for MySQL) | 69.9 vs 71.6 (1.0×) | 10.2 vs 6.83 (1.5×) | 336 vs 161 (2.1×) | 328 vs 148 (2.2×) | 98.6 vs 88.6 (1.1×) | 449 vs 397 (1.1×) |
+| java-r2dbc-mariadb | java-mariadb-j (R2DBC vs JDBC from MariaDB) | 160 vs 57.1 (2.8×) | 9.84 vs 4.22 (2.3×) | 270 vs 26.3 (10.3×) | 247 vs 16.5 (14.9×) | 44.9 vs 32.2 (1.4×) | 237 vs 132 (1.8×) |
 | perl-dbd-mysql | c-libmysqlclient (DBD::mysql wraps libmysqlclient) | 49.2 vs 23.9 (2.1×) | 7.88 vs 4.32 (1.8×) | 155 vs 37.1 (4.2×) | 158 vs 28.1 (5.6×) | 140 vs 14.5 (9.7×) | 971 vs 65.9 (14.7×) |
 | perl-dbd-mariadb | c-mariadb-connc (DBD::MariaDB wraps MariaDB Connector/C) | 85.4 vs 25.6 (3.3×) | 7.97 vs 4.48 (1.8×) | 154 vs 38.1 (4.0×) | 148 vs 28.8 (5.1×) | 144 vs 16.2 (8.9×) | 864 vs 54 (16.0×) |
 | odbc-mysql | c-libmysqlclient (Connector/ODBC is built on the MySQL client library) | 157 vs 23.9 (6.6×) | 7.7 vs 4.32 (1.8×) | 127 vs 37.1 (3.4×) | 108 vs 28.1 (3.8×) | 54.1 vs 14.5 (3.7×) | 424 vs 65.9 (6.4×) |
@@ -56,9 +56,9 @@ ratio is Tier 3 ÷ comparison.
   2.8× on 1M-row results (247 vs
   89.4 ns/row).
 - **R2DBC:** r2dbc-mariadb reads rows at 10.3× the cost of MariaDB
-  Connector/J (267 vs 26.1 ns/row); the profile shows
+  Connector/J (270 vs 26.3 ns/row); the profile shows
   the time in Reactor and Netty plumbing on the event-loop thread (`FluxReceive.drainReceiver`, `FluxCreate` buffering),
-  not in decoding. r2dbc-mysql is closer to Connector/J (1.3×) and its
+  not in decoding. r2dbc-mysql is closer to Connector/J (2.1×) and its
   verified TLS connect is far cheaper (1,634 vs 4,233 µs:
   it does not rebuild an SSLContext per connection, see [profiles](profiles.md)).
 - **Perl DBI multiplies the C library's cost on every value:** wide rows 140 ns/cell vs
@@ -74,7 +74,7 @@ ratio is Tier 3 ÷ comparison.
 - **X Protocol clients are slower than their classic siblings:** mysqlx (Python) buffered rows
   4,670 ns/row vs 2,446 for pure-Python
   mysql-connector; its CRUD insert costs 49,989 µs per 1,000 rows. Node's @mysql/xdevapi, measured over
-  TLS only, reads rows at 2,973 ns vs 111 for mysql2
+  TLS only, reads rows at 2,974 ns vs 111 for mysql2
   over TLS, a third of it in V8's garbage collector.
 - **Drivers that could not be configured as documented** (details in the notes under each table): DBD::MariaDB has no
   attribute that turns TLS off (MariaDB Connector/C 3.4 negotiates it by default; plain and unverified TLS needed option
@@ -154,9 +154,9 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-asyncmy | default | n/a²⁶ / n/a²⁶ | n/a²⁶ / n/a²⁶ | 134²⁶ / 137²⁶ | 140²⁶ / 139²⁶ | 67.8²⁶ / 66.7²⁶ | 71.8²⁶ / 70.2²⁶ |
 | py-mysqlx | default | n/a²³ / n/a²³ | n/a²³ / n/a²³ | 4,670²³ / n/a²³ | 4,615²³ / n/a²³ | 4,257²³ / n/a²³ | 4,247²³ / n/a²³ |
 | rust-mysql-async | default | 232²⁶ / 232²⁶ | 230²⁶ / 231²⁶ | 247²⁶ / 241²⁶ | 241²⁶ / 241²⁶ | 242²⁶ / 246²⁶ | 247²⁶ / 248²⁶ |
-| java-r2dbc-mysql | default | 344²⁶ / 341²⁶ | 309²⁶ / 303²⁶ | 360¹⁵˒²⁶ / 326²⁶ | 367¹⁵˒²⁶ / 355¹⁵˒¹⁶˒²⁶ | 329²⁶ / 303²⁶ | 327¹⁶˒²⁶ / 316²⁶ |
-| java-r2dbc-mariadb | default | 268²²˒²⁶ / 269²⁶ | 241²²˒²⁶ / 247²⁶ | 267²²˒²⁶ / 273²⁶ | 275²²˒²⁶ / 278²⁶ | 241²²˒²⁶ / 245²⁶ | 245²²˒²⁶ / 257¹⁵˒²⁶ |
-| node-xdevapi | default | n/a²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | 2,973¹⁶˒²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | 1,636²⁴ / n/a²⁴ |
+| java-r2dbc-mysql | default | 343²⁶ / 343¹⁵˒¹⁶˒²⁶ | 311²⁶ / 301¹⁵˒²⁶ | 336²⁶ / 335²⁶ | 358²⁶ / 408¹⁵˒¹⁶˒²⁶ | 328²⁶ / 302²⁶ | 319²⁶ / 307²⁶ |
+| java-r2dbc-mariadb | default | 268²²˒²⁶ / 270²⁶ | 242²²˒²⁶ / 247²⁶ | 270¹⁵˒²²˒²⁶ / 267²⁶ | 281²²˒²⁶ / 270²⁶ | 247²²˒²⁶ / 245²⁶ | 252²²˒²⁶ / 263¹⁵˒²⁶ |
+| node-xdevapi | default | n/a²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | 2,974¹⁵˒¹⁶˒²⁴ / n/a²⁴ | n/a²⁴ / n/a²⁴ | 1,638²⁴ / n/a²⁴ |
 | perl-dbd-mysql | default | 159 / 158 | n/a / n/a | 155 / 156 | 197 / 198 | 158 / 158 | 213 / 212 |
 | perl-dbd-mariadb | default | 149²¹ / 150²¹ | n/a²¹ / n/a²¹ | 154²¹ / 155²¹ | 156²¹ / 156²¹ | 148²¹ / 149²¹ | 150²¹ / 150²¹ |
 | odbc-mysql | default | 122²⁹ / 122²⁹ | 108²⁹ / 109²⁹ | 127²⁹ / 127²⁹ | 168²⁹ / 168²⁹ | 108²⁹ / 109²⁹ | 164²⁹ / 163²⁹ |
@@ -182,8 +182,8 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-asyncmy | default | n/a²⁶ / n/a²⁶ | 59.5²⁶ / 61.2²⁶ | n/a²⁶ / n/a²⁶ | 95.8²⁶ / 98.9²⁶ |
 | py-mysqlx | default | n/a²³ / n/a²³ | 691²³ / n/a²³ | n/a²³ / n/a²³ | 944²³ / n/a²³ |
 | rust-mysql-async | default | 12.5²⁶ / 12.6²⁶ | 35.8²⁶ / 36.2²⁶ | 19²⁶ / 19²⁶ | 37.2²⁶ / 37.3²⁶ |
-| java-r2dbc-mysql | default | 61.3²⁶ / 62.5²⁶ | 78.2²⁶ / 77.1²⁶ | 87.3²⁶ / 82²⁶ | 101²⁶ / 105²⁶ |
-| java-r2dbc-mariadb | default | 29¹⁵˒¹⁶˒²²˒²⁶ / 25.2¹⁵˒¹⁶˒²⁶ | 23.4¹⁵˒²²˒²⁶ / 27¹⁵˒¹⁶˒²⁶ | 49.1¹⁵˒¹⁶˒²²˒²⁶ / 51.4¹⁵˒²⁶ | 74.6¹⁵˒²²˒²⁶ / 51.9¹⁵˒¹⁶˒²⁶ |
+| java-r2dbc-mysql | default | 64.7²⁶ / 64¹⁶˒²⁶ | 74.6²⁶ / 76.5²⁶ | 87.8¹⁵˒²⁶ / 84.6²⁶ | 98.6²⁶ / 99.4²⁶ |
+| java-r2dbc-mariadb | default | 27.9¹⁵˒¹⁶˒²²˒²⁶ / 25.9¹⁵˒²⁶ | 25.6¹⁵˒¹⁶˒²²˒²⁶ / 28.7¹⁵˒¹⁶˒²⁶ | 44.8¹⁵˒¹⁶˒²²˒²⁶ / 57.9¹⁵˒²⁶ | 44.9¹⁵˒¹⁶˒²²˒²⁶ / 53.2¹⁵˒¹⁶˒²⁶ |
 | perl-dbd-mysql | default | 99.5 / 99.2 | 111 / 112 | 130 / 133 | 140 / 140 |
 | perl-dbd-mariadb | default | 99.8²¹ / 99.8²¹ | 110²¹ / 110²¹ | 158²¹ / 156²¹ | 144²¹ / 142²¹ |
 | odbc-mysql | default | 34.7²⁹ / 34.5²⁹ | 45.8²⁹ / 46²⁹ | 86.5²⁹ / 85.9²⁹ | 54.1²⁹ / 53.9²⁹ |
@@ -209,12 +209,12 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-asyncmy | default | 362⁵˒²⁶ / 323²⁶ | 610⁵˒²⁶ / 480²⁶ | 250²⁶ / 249²⁶ | 618⁵˒²⁶ / 463²⁶ | 398²⁶ / 385²⁶ | 818⁵˒²⁶ / 782²⁶ | 582²⁶ / 579²⁶ | 459⁵˒²⁶ / 395²⁶ | 301²⁶ / 300²⁶ | 4,050⁵˒²⁶ / 4,218²⁶ |
 | py-mysqlx | default | 616⁵˒²³ / n/a²³ | 844⁵˒²³ / n/a²³ | 585²³ / n/a²³ | 839⁵˒²³ / n/a²³ | 862²³ / n/a²³ | 4,493⁵˒²³ / n/a²³ | 4,799²³ / n/a²³ | 993⁵˒²³ / n/a²³ | 862²³ / n/a²³ | 4,384⁵˒²³ / n/a²³ |
 | rust-mysql-async | default | 313⁵˒²⁶ / 309¹⁵˒²⁶ | 323⁵˒²⁶ / 438²⁶ | 306²⁶ / 310²⁶ | 339⁵˒²⁶ / 313²⁶ | 318²⁶ / 315²⁶ | 580⁵˒²⁶ / 607²⁶ | 601²⁶ / 605²⁶ | 209⁵˒²⁶ / 187²⁶ | 188²⁶ / 187²⁶ | 4,380⁵˒²⁶ / 4,768²⁶ |
-| java-r2dbc-mysql | default | 202⁵˒²⁶ / 202²⁶ | 526⁵˒²⁶ / 532²⁶ | 158²⁶ / 156²⁶ | 349⁵˒¹⁵˒²⁶ / 338¹⁵˒²⁶ | 290¹⁵˒¹⁶˒²⁶ / 486¹⁵˒¹⁶˒²⁶ | 3,383⁵˒²⁶ / 1,406¹⁵˒¹⁶˒²⁶ | 1,954¹⁵˒¹⁶˒²⁶ / 1,668¹⁵˒¹⁶˒²⁶ | 314⁵˒¹⁵˒²⁶ / 626¹⁵˒²⁶ | 531¹⁵˒¹⁶˒²⁶ / 549¹⁵˒¹⁶˒²⁶ | n/a⁵˒²⁶ / n/a²⁶ |
-| java-r2dbc-mariadb | default | 203⁵˒²²˒²⁶ / 208¹⁵˒²⁶ | 528⁵˒²²˒²⁶ / 529²⁶ | 158²²˒²⁶ / 157²⁶ | 338⁵˒²²˒²⁶ / 662¹⁵˒²⁶ | 598¹⁵˒²²˒²⁶ / 494²⁶ | 3,344⁵˒¹⁵˒¹⁶˒²²˒²⁶ / 1,422¹⁵˒¹⁶˒²⁶ | 1,263¹⁵˒¹⁶˒²²˒²⁶ / 1,294¹⁵˒¹⁶˒²⁶ | 320⁵˒¹⁵˒²²˒²⁶ / 616¹⁵˒¹⁶˒²⁶ | 552¹⁵˒²²˒²⁶ / 554¹⁵˒²⁶ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
+| java-r2dbc-mysql | default | 205⁵˒²⁶ / 197²⁶ | 527⁵˒²⁶ / 539²⁶ | 164²⁶ / 156²⁶ | 325⁵˒¹⁶˒²⁶˒⁴⁰ / 324¹⁶˒²⁶˒⁴⁰ | 276¹⁶˒²⁶˒⁴⁰ / 271¹⁶˒²⁶˒⁴⁰ | 826⁵˒¹⁵˒¹⁶˒²⁶˒⁴⁰ / 1,374¹⁵˒¹⁶˒²⁶˒⁴⁰ | 1,433¹⁶˒²⁶˒⁴⁰ / 1,399¹⁶˒²⁶˒⁴⁰ | 301⁵˒¹⁶˒²⁶˒⁴⁰ / 346¹⁶˒²⁶˒⁴⁰ | 304¹⁵˒¹⁶˒²⁶˒⁴⁰ / 295¹⁶˒²⁶˒⁴⁰ | n/a⁵˒²⁶ / n/a²⁶ |
+| java-r2dbc-mariadb | default | 205⁵˒²²˒²⁶ / 194²⁶ | 529⁵˒²²˒²⁶ / 524²⁶ | 159²²˒²⁶ / 154²⁶ | 319⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 308¹⁶˒²⁶˒⁴⁰ | 267¹⁶˒²²˒²⁶˒⁴⁰ / 257¹⁶˒²⁶˒⁴⁰ | 781⁵˒¹⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 1,211¹⁵˒¹⁶˒²⁶˒⁴⁰ | 1,197¹⁶˒²²˒²⁶˒⁴⁰ / 1,167¹⁶˒²⁶˒⁴⁰ | 297⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 302¹⁶˒²⁶˒⁴⁰ | 242¹⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 252¹⁵˒¹⁶˒²⁶˒⁴⁰ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
 | perl-dbd-mysql | default | 1,363⁵ / 1,383¹⁵ | 1,533⁵ / 1,502 | 1,343 / 1,388 | 1,260⁵ / 1,228 | 1,249 / 1,262 | 1,578⁵ / 1,514 | 1,505 / 1,512 | 1,212⁵ / 1,058 | 1,058 / 1,056 | 358,439⁵ / 371,324 |
 | perl-dbd-mariadb | default | 1,270⁵˒²¹ / 1,318²¹ | 1,447⁵˒²¹ / 1,457²¹ | 1,274²¹ / 1,279²¹ | 1,268⁵˒²¹ / 1,292²¹ | 1,253²¹ / 1,255²¹ | 1,489⁵˒²¹ / 1,605²¹ | 1,520²¹ / 1,534²¹ | 1,080⁵˒²¹ / 1,114²¹ | 1,075²¹ / 1,079²¹ | 358,511⁵˒²¹ / 372,867²¹ |
 | odbc-mysql | default | 264⁵˒²⁹ / 246²⁹ | 399⁵˒²⁹ / 384²⁹ | 262²⁹ / 261²⁹ | 240⁵˒²⁹ / 251²⁹ | 251²⁹ / 249²⁹ | 395⁵˒²⁹ / 403²⁹ | 396²⁹ / 350¹⁵˒²⁹ | 239⁵˒²⁹ / 221²⁹ | 214²⁹ / 217²⁹ | n/a⁵˒²⁹ / n/a²⁹ |
-| odbc-mariadb | default | 319⁵˒²⁵ / 304²⁵ | 455⁵˒²⁵ / 414²⁵ | 310²⁵ / 305²⁵ | 355⁵˒²⁵ / 327²⁵ | 330²⁵ / 328²⁵ | 460⁵˒²⁵ / 327¹⁵˒²⁵ | 471²⁵ / 326¹⁵˒²⁵ | 292⁵˒²⁵ / 268²⁵ | 263²⁵ / 270²⁵ | n/a⁵˒²⁵ / n/a²⁵ |
+| odbc-mariadb | default | 319⁵˒²⁵˒³⁹ / 304²⁵ | 455⁵˒²⁵˒³⁹ / 414²⁵ | 310²⁵˒³⁹ / 305²⁵ | 355⁵˒²⁵˒³⁹ / 327²⁵ | 330²⁵˒³⁹ / 328²⁵ | 460⁵˒²⁵˒³⁹ / 327¹⁵˒²⁵ | 471²⁵˒³⁹ / 326¹⁵˒²⁵ | 292⁵˒²⁵˒³⁹ / 268²⁵ | 263²⁵˒³⁹ / 270²⁵ | n/a⁵˒²⁵˒³⁹ / n/a²⁵ |
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ¹⁵ **Higher run-to-run spread.** The 5 processes for this result differ by more than 5% (coefficient of variation). Small differences against it are not meaningful.  
@@ -226,6 +226,8 @@ Superscript numbers mark results with a note; the notes follow each table.
 ²⁵ **MariaDB Connector/ODBC TLS default.** Built on MariaDB Connector/C 3.4, which uses TLS by default; plain connections set SSLVERIFY=0 in the connection string.  
 ²⁶ **Async drivers.** Each test is one coroutine / reactive pipeline run to completion per iteration (Python: default asyncio loop; Rust: tokio current-thread runtime; Java: Reactor on the drivers' Netty event loops, blocked on per query). Event-loop and scheduling overhead is part of the measured client CPU.  
 ²⁹ **MySQL Connector/ODBC needs PLUGIN_DIR.** Like Connector/C++, Oracle's ODBC driver does not find its client authentication plugins on its own (mysql_native_password, used by MariaDB) and needs PLUGIN_DIR in the connection string. Uses the ANSI driver (libmyodbc26a) with the ANSI ODBC API.  
+³⁹ **MariaDB Connector/ODBC on Percona.** Page faults inside Connector/C's result buffering occur only against Percona through this ODBC driver; MariaDB Connector/C used directly shows no difference between the servers. Not traced further. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — client CPU, µs/1000-row stmt (Percona / MariaDB)
 
@@ -234,7 +236,7 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-aiomysql | default | 1,943²⁶ / 1,927²⁶ | 1,313²⁶ / 1,300²⁶ | 761²⁶ / 755²⁶ |
 | py-asyncmy | default | 1,554²⁶ / 1,553²⁶ | 1,057²⁶ / 1,063²⁶ | 649²⁶ / 645²⁶ |
 | py-mysqlx | default | 49,989²³ / n/a²³ | n/a²³˒²⁷ / n/a²³˒²⁷ | n/a²³ / n/a²³ |
-| rust-mysql-async | default | 4,759²⁶ / 141²⁶ | 77.7²⁶ / 77.1²⁶ | 247²⁶ / 247²⁶ |
+| rust-mysql-async | default | 4,759²⁶ / 141²⁶ | 77.7²⁶ / 77.1²⁶ | 163²⁶ / 161²⁶ |
 | java-r2dbc-mysql | default | 6,285²⁶ / 6,274²⁶ | 449²⁶ / 471²⁶ | 197¹⁵˒²⁶ / 203¹⁵˒²⁶ |
 | java-r2dbc-mariadb | default | 6,807²²˒²⁶ / 6,768²⁶ | 237²²˒²⁶ / 237²⁶ | 211¹⁵˒²²˒²⁶ / 205²⁶ |
 | perl-dbd-mysql | default | 6,447 / 6,421 | 971 / 974 | 855 / 855 |
@@ -313,12 +315,12 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-asyncmy | default | 0⁵˒²⁶ / 0.0547²⁶ | 0⁵˒²⁶ / 0²⁶ | 0²⁶ / 0²⁶ | 0⁵˒²⁶ / 0²⁶ | 0²⁶ / 0²⁶ | 0⁵˒²⁶ / 0²⁶ | 0²⁶ / 0²⁶ | 0⁵˒²⁶ / 0²⁶ | 0²⁶ / 0²⁶ | 0⁵˒²⁶ / 0²⁶ |
 | py-mysqlx | default | 0.0898⁵˒²³ / n/a²³ | 0.0938⁵˒²³ / n/a²³ | 0.0898²³ / n/a²³ | 0.0898⁵˒²³ / n/a²³ | 0.0898²³ / n/a²³ | 0.0898⁵˒²³ / n/a²³ | 0.0898²³ / n/a²³ | 0.0898⁵˒²³ / n/a²³ | 0.0898²³ / n/a²³ | 0⁵˒²³ / n/a²³ |
 | rust-mysql-async | default | 104⁵˒²⁶ / 94.4²⁶ | 0⁵˒²⁶ / 94.5²⁶ | 94.4²⁶ / 94.4²⁶ | 9.75⁵˒²⁶ / 8.88²⁶ | 8.88²⁶ / 8.88²⁶ | 0.75⁵˒²⁶ / 0.809²⁶ | 0.73²⁶ / 0.809²⁶ | 1.5⁵˒²⁶ / 1.38²⁶ | 1.38²⁶ / 1.38²⁶ | 0⁵˒²⁶ / 7.25²⁶ |
-| java-r2dbc-mysql | default | 0.105⁵˒²⁶ / 0.137²⁶ | 0.164⁵˒²⁶ / 0.133²⁶ | 0.0703²⁶ / 0.082²⁶ | 0.0781⁵˒²⁶ / 0.137²⁶ | 0.121²⁶ / 0.258²⁶ | 0.129⁵˒²⁶ / 0.137²⁶ | 0.113²⁶ / 0.125²⁶ | 0.0938⁵˒²⁶ / 0.145²⁶ | 0.164²⁶ / 0.145²⁶ | n/a⁵˒²⁶ / n/a²⁶ |
-| java-r2dbc-mariadb | default | 0⁵˒²²˒²⁶ / 0.0938²⁶ | 0.148⁵˒²²˒²⁶ / 0.133²⁶ | 0²²˒²⁶ / 0.0781²⁶ | 0.0703⁵˒²²˒²⁶ / 0²⁶ | 0.191²²˒²⁶ / 0.125²⁶ | 0⁵˒¹⁶˒²²˒²⁶ / 0.082²⁶ | 0¹⁶˒²²˒²⁶ / 0.797²⁶ | 0⁵˒²²˒²⁶ / 0²⁶ | 0.0742¹⁶˒²²˒²⁶ / 0.133²⁶ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
+| java-r2dbc-mysql | default | 0.105⁵˒²⁶ / 0.137²⁶ | 0.164⁵˒²⁶ / 0.133²⁶ | 0.0703²⁶ / 0.082²⁶ | 0.0781⁵˒²⁶˒⁴⁰ / 0.137²⁶˒⁴⁰ | 0.121²⁶˒⁴⁰ / 0.258²⁶˒⁴⁰ | 0.129⁵˒²⁶˒⁴⁰ / 0.137²⁶˒⁴⁰ | 0.113²⁶˒⁴⁰ / 0.125²⁶˒⁴⁰ | 0.0938⁵˒²⁶˒⁴⁰ / 0.145²⁶˒⁴⁰ | 0.164²⁶˒⁴⁰ / 0.145²⁶˒⁴⁰ | n/a⁵˒²⁶ / n/a²⁶ |
+| java-r2dbc-mariadb | default | 0⁵˒²²˒²⁶ / 0.0938²⁶ | 0.148⁵˒²²˒²⁶ / 0.133²⁶ | 0²²˒²⁶ / 0.0781²⁶ | 0.0703⁵˒²²˒²⁶˒⁴⁰ / 0²⁶˒⁴⁰ | 0.191²²˒²⁶˒⁴⁰ / 0.125²⁶˒⁴⁰ | 0⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 0.082²⁶˒⁴⁰ | 0¹⁶˒²²˒²⁶˒⁴⁰ / 0.797²⁶˒⁴⁰ | 0⁵˒²²˒²⁶˒⁴⁰ / 0²⁶˒⁴⁰ | 0.0742¹⁶˒²²˒²⁶˒⁴⁰ / 0.133²⁶˒⁴⁰ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
 | perl-dbd-mysql | default | 215⁵ / 194 | 215⁵ / 194 | 195 / 195 | 13⁵ / 10.2 | 11.8 / 11.8 | 0.75⁵ / 0 | 0 / 0 | 9.38⁵ / 0 | 0 / 0 | 0⁵ / 0 |
 | perl-dbd-mariadb | default | 138⁵˒²¹ / 125²¹ | 138⁵˒²¹ / 125²¹ | 125²¹ / 125²¹ | 9.2⁵˒²¹ / 8.02²¹ | 8.06²¹ / 8.05²¹ | 0⁵˒²¹ / 0²¹ | 0²¹ / 0²¹ | 0⁵˒²¹ / 0²¹ | 0²¹ / 0²¹ | 0⁵˒²¹ / 2.04²¹ |
 | odbc-mysql | default | 84.3⁵˒²⁹ / 74.5²⁹ | 84.3⁵˒²⁹ / 74.5²⁹ | 74.4²⁹ / 74.5²⁹ | 6.07⁵˒²⁹ / 6.61²⁹ | 6.55²⁹ / 6.61²⁹ | 0.438⁵˒²⁹ / 0.375²⁹ | 0.312²⁹ / 0.375²⁹ | 5.82⁵˒²⁹ / 4.88²⁹ | 4.82²⁹ / 4.88²⁹ | n/a⁵˒²⁹ / n/a²⁹ |
-| odbc-mariadb | default | 108⁵˒²⁵ / 97²⁵ | 108⁵˒²⁵ / 97²⁵ | 97²⁵ / 97²⁵ | 10.9⁵˒²⁵ / 10²⁵ | 10²⁵ / 10²⁵ | 0.891⁵˒²⁵ / 0²⁵ | 0.766²⁵ / 0²⁵ | 8.62⁵˒²⁵ / 7.75²⁵ | 7.75²⁵ / 7.75²⁵ | n/a⁵˒²⁵ / n/a²⁵ |
+| odbc-mariadb | default | 108⁵˒²⁵˒³⁹ / 97²⁵ | 108⁵˒²⁵˒³⁹ / 97²⁵ | 97²⁵˒³⁹ / 97²⁵ | 10.9⁵˒²⁵˒³⁹ / 10²⁵ | 10²⁵˒³⁹ / 10²⁵ | 0.891⁵˒²⁵˒³⁹ / 0²⁵ | 0.766²⁵˒³⁹ / 0²⁵ | 8.62⁵˒²⁵˒³⁹ / 7.75²⁵ | 7.75²⁵˒³⁹ / 7.75²⁵ | n/a⁵˒²⁵˒³⁹ / n/a²⁵ |
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
@@ -329,6 +331,8 @@ Superscript numbers mark results with a note; the notes follow each table.
 ²⁵ **MariaDB Connector/ODBC TLS default.** Built on MariaDB Connector/C 3.4, which uses TLS by default; plain connections set SSLVERIFY=0 in the connection string.  
 ²⁶ **Async drivers.** Each test is one coroutine / reactive pipeline run to completion per iteration (Python: default asyncio loop; Rust: tokio current-thread runtime; Java: Reactor on the drivers' Netty event loops, blocked on per query). Event-loop and scheduling overhead is part of the measured client CPU.  
 ²⁹ **MySQL Connector/ODBC needs PLUGIN_DIR.** Like Connector/C++, Oracle's ODBC driver does not find its client authentication plugins on its own (mysql_native_password, used by MariaDB) and needs PLUGIN_DIR in the connection string. Uses the ANSI driver (libmyodbc26a) with the ANSI ODBC API.  
+³⁹ **MariaDB Connector/ODBC on Percona.** Page faults inside Connector/C's result buffering occur only against Percona through this ODBC driver; MariaDB Connector/C used directly shows no difference between the servers. Not traced further. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — memory for the work, MB (Percona / MariaDB)
 
@@ -415,12 +419,12 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-asyncmy | default | 217⁵˒²⁶ / 198²⁶ | 218⁵˒²⁶ / 197²⁶ | 196²⁶ / 196²⁶ | 21.6⁵˒²⁶ / 19.6²⁶ | 19.6²⁶ / 19.6²⁶ | 2.14⁵˒²⁶ / 1.91²⁶ | 1.92²⁶ / 1.92²⁶ | 17.9⁵˒²⁶ / 16.3²⁶ | 16.3²⁶ / 16.3²⁶ | 21.6⁵˒²⁶ / 19.6²⁶ |
 | py-mysqlx | default | 2,282⁵˒²³ / n/a²³ | 2,282⁵˒²³ / n/a²³ | 2,076²³ / n/a²³ | 233⁵˒²³ / n/a²³ | 212²³ / n/a²³ | 26.7⁵˒²³ / n/a²³ | 24.7²³ / n/a²³ | 191⁵˒²³ / n/a²³ | 174²³ / n/a²³ | 233⁵˒²³ / n/a²³ |
 | rust-mysql-async | default | 108⁵˒²⁶ / 98.2²⁶ | 111⁵˒²⁶ / 98.2²⁶ | 98²⁶ / 98.2²⁶ | 10.6⁵˒²⁶ / 9.76²⁶ | 9.52²⁶ / 9.77²⁶ | 0.668⁵˒²⁶ / 0.957²⁶ | 0.652²⁶ / 0.961²⁶ | 9.05⁵˒²⁶ / 8.54²⁶ | 8.27²⁶ / 8.55²⁶ | 10.7⁵˒²⁶ / 9.95²⁶ |
-| java-r2dbc-mysql | default | 39.5⁵˒²⁶ / 55.1²⁶ | 38.9⁵˒²⁶ / 57.7²⁶ | 79.1²⁶ / 52.1²⁶ | 52.4⁵˒²⁶ / 70.3²⁶ | 45.6²⁶ / 52.8²⁶ | 62.5⁵˒²⁶ / 52.7²⁶ | 38.5²⁶ / 61.1²⁶ | 41.3⁵˒²⁶ / 48.3²⁶ | 47.8²⁶ / 70.1²⁶ | n/a⁵˒²⁶ / n/a²⁶ |
-| java-r2dbc-mariadb | default | 26⁵˒²²˒²⁶ / 36.2²⁶ | 37.6⁵˒²²˒²⁶ / 41.8²⁶ | 37.4²²˒²⁶ / 44²⁶ | 34.7⁵˒²²˒²⁶ / 42.4²⁶ | 38.8²²˒²⁶ / 42.4²⁶ | 29.6⁵˒¹⁶˒²²˒²⁶ / 32²⁶ | 34.6¹⁶˒²²˒²⁶ / 28.1²⁶ | 32.9⁵˒²²˒²⁶ / 47.2²⁶ | 42¹⁶˒²²˒²⁶ / 48.2²⁶ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
+| java-r2dbc-mysql | default | 39.5⁵˒²⁶ / 55.1²⁶ | 38.9⁵˒²⁶ / 57.7²⁶ | 79.1²⁶ / 52.1²⁶ | 52.4⁵˒²⁶˒⁴⁰ / 70.3²⁶˒⁴⁰ | 45.6²⁶˒⁴⁰ / 52.8²⁶˒⁴⁰ | 62.5⁵˒²⁶˒⁴⁰ / 52.7²⁶˒⁴⁰ | 38.5²⁶˒⁴⁰ / 61.1²⁶˒⁴⁰ | 41.3⁵˒²⁶˒⁴⁰ / 48.3²⁶˒⁴⁰ | 47.8²⁶˒⁴⁰ / 70.1²⁶˒⁴⁰ | n/a⁵˒²⁶ / n/a²⁶ |
+| java-r2dbc-mariadb | default | 26⁵˒²²˒²⁶ / 36.2²⁶ | 37.6⁵˒²²˒²⁶ / 41.8²⁶ | 37.4²²˒²⁶ / 44²⁶ | 34.7⁵˒²²˒²⁶˒⁴⁰ / 42.4²⁶˒⁴⁰ | 38.8²²˒²⁶˒⁴⁰ / 42.4²⁶˒⁴⁰ | 29.6⁵˒¹⁶˒²²˒²⁶˒⁴⁰ / 32²⁶˒⁴⁰ | 34.6¹⁶˒²²˒²⁶˒⁴⁰ / 28.1²⁶˒⁴⁰ | 32.9⁵˒²²˒²⁶˒⁴⁰ / 47.2²⁶˒⁴⁰ | 42¹⁶˒²²˒²⁶˒⁴⁰ / 48.2²⁶˒⁴⁰ | n/a⁵˒²²˒²⁶ / n/a²⁶ |
 | perl-dbd-mysql | default | 215⁵ / 196 | 215⁵ / 195 | 196 / 196 | 21.7⁵ / 20.1 | 19.7 / 19.7 | 2.18⁵ / 2.07 | 2.07 / 2.08 | 18.2⁵ / 17 | 17 / 17 | 26.4⁵ / 20.3 |
 | perl-dbd-mariadb | default | 228⁵˒²¹ / 207²¹ | 228⁵˒²¹ / 207²¹ | 207²¹ / 207²¹ | 22.1⁵˒²¹ / 20.1²¹ | 20.1²¹ / 20.1²¹ | 2.23⁵˒²¹ / 2.01²¹ | 2.02²¹ / 2.02²¹ | 18⁵˒²¹ / 16.5²¹ | 16.5²¹ / 16.5²¹ | 22.4⁵˒²¹ / 20.2²¹ |
 | odbc-mysql | default | 108⁵˒²⁹ / 97.9²⁹ | 108⁵˒²⁹ / 97.9²⁹ | 97.9²⁹ / 97.9²⁹ | 10.7⁵˒²⁹ / 9.79²⁹ | 9.71²⁹ / 9.79²⁹ | 0.957⁵˒²⁹ / 0.898²⁹ | 0.832²⁹ / 0.898²⁹ | 8.94⁵˒²⁹ / 8.22²⁹ | 8.17²⁹ / 8.22²⁹ | n/a⁵˒²⁹ / n/a²⁹ |
-| odbc-mariadb | default | 109⁵˒²⁵ / 99²⁵ | 109⁵˒²⁵ / 99²⁵ | 99²⁵ / 99²⁵ | 11.1⁵˒²⁵ / 10.2²⁵ | 10.2²⁵ / 10.2²⁵ | 1.07⁵˒²⁵ / 1.05²⁵ | 0.945²⁵ / 1.05²⁵ | 9.13⁵˒²⁵ / 8.23²⁵ | 8.23²⁵ / 8.23²⁵ | n/a⁵˒²⁵ / n/a²⁵ |
+| odbc-mariadb | default | 109⁵˒²⁵˒³⁹ / 99²⁵ | 109⁵˒²⁵˒³⁹ / 99²⁵ | 99²⁵˒³⁹ / 99²⁵ | 11.1⁵˒²⁵˒³⁹ / 10.2²⁵ | 10.2²⁵˒³⁹ / 10.2²⁵ | 1.07⁵˒²⁵˒³⁹ / 1.05²⁵ | 0.945²⁵˒³⁹ / 1.05²⁵ | 9.13⁵˒²⁵˒³⁹ / 8.23²⁵ | 8.23²⁵˒³⁹ / 8.23²⁵ | n/a⁵˒²⁵˒³⁹ / n/a²⁵ |
 
 ⁵ **Percona converts JSON on every read.** Percona Server (like MySQL) stores JSON in a binary format and converts it to text on every read: about 13× the server CPU of the same bytes as LONGBLOB, and ~10% larger output. The slower send makes most clients spend more CPU per KB than reading the same documents from MariaDB, which stores JSON as text.  
 ¹⁶ **Warm-up did not fully settle.** In at least one of the 5 processes the per-iteration cost never came within 5% for 3 iterations in a row before the 40-iteration cap, usually because of garbage collection. The figure is the median of steady-state iterations, but treat small differences as approximate.  
@@ -431,6 +435,8 @@ Superscript numbers mark results with a note; the notes follow each table.
 ²⁵ **MariaDB Connector/ODBC TLS default.** Built on MariaDB Connector/C 3.4, which uses TLS by default; plain connections set SSLVERIFY=0 in the connection string.  
 ²⁶ **Async drivers.** Each test is one coroutine / reactive pipeline run to completion per iteration (Python: default asyncio loop; Rust: tokio current-thread runtime; Java: Reactor on the drivers' Netty event loops, blocked on per query). Event-loop and scheduling overhead is part of the measured client CPU.  
 ²⁹ **MySQL Connector/ODBC needs PLUGIN_DIR.** Like Connector/C++, Oracle's ODBC driver does not find its client authentication plugins on its own (mysql_native_password, used by MariaDB) and needs PLUGIN_DIR in the connection string. Uses the ANSI driver (libmyodbc26a) with the ANSI ODBC API.  
+³⁹ **MariaDB Connector/ODBC on Percona.** Page faults inside Connector/C's result buffering occur only against Percona through this ODBC driver; MariaDB Connector/C used directly shows no difference between the servers. Not traced further. (Validation report: reports/validation.md.)  
+⁴⁰ **Java: 15 measured iterations.** Iterations take 7–60 ms here and background JIT-compiler and GC threads add 2–4× spikes to single iterations, so these cells use a minimum warm-up of 40 and the median of 15 measured iterations per process. (Validation report: reports/validation.md.)  
 
 ### T6 — memory growth since connect, MB (Percona / MariaDB)
 
@@ -439,7 +445,7 @@ Superscript numbers mark results with a note; the notes follow each table.
 | py-aiomysql | default | 0.48²⁶ / 0.48²⁶ | 0.609²⁶ / 0.613²⁶ | 0.285²⁶ / 0.285²⁶ |
 | py-asyncmy | default | 0.457²⁶ / 0.457²⁶ | 0.457²⁶ / 0.457²⁶ | 0.129²⁶ / 0.129²⁶ |
 | py-mysqlx | default | 3.91²³ / n/a²³ | n/a²³˒²⁷ / n/a²³˒²⁷ | n/a²³ / n/a²³ |
-| rust-mysql-async | default | 0²⁶ / 0.645²⁶ | 6.68²⁶ / 6.93²⁶ | 0.164²⁶ / 0.441²⁶ |
+| rust-mysql-async | default | 0²⁶ / 0.645²⁶ | 6.68²⁶ / 6.93²⁶ | 0.129²⁶ / 0.379²⁶ |
 | java-r2dbc-mysql | default | 51.1²⁶ / 50.6²⁶ | 53.6²⁶ / 48.5²⁶ | 45.6²⁶ / 46.3²⁶ |
 | java-r2dbc-mariadb | default | 45²²˒²⁶ / 41²⁶ | 43.1²²˒²⁶ / 41.5²⁶ | 46.5²²˒²⁶ / 35.8²⁶ |
 | perl-dbd-mysql | default | 0.641 / 0.648 | 0.883 / 0.883 | 0.43 / 0.461 |

@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="1030" onload="init(evt)" viewBox="0 0 1200 1030" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="1030" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">cpp-mariadb/T6-sqltext-default-0.folded (Percona, default; sampled CPU cycles)</text><text id="details" fill="rgb(0,0,0)" x="10" y="1013.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="1013.00"> </text><svg id="frames" x="10" width="1180" total_samples="1321866519"><g><title>esc{inlined} (106,452,857 cycles, 8.05%)</title><rect x="0.1231%" y="869" width="8.0532%" height="15" fill="rgb(227,0,7)" fg:x="1627552" fg:w="106452857"/><text x="0.3731%" y="879.50">esc{inlined}</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::operator+=(char){inlined} (106,452,857 cycles, 8.05%)</title><rect x="0.1231%" y="853" width="8.0532%" height="15" fill="rgb(217,0,24)" fg:x="1627552" fg:w="106452857"/><text x="0.3731%" y="863.50">std::__cxx1..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::push_back(char){inlined} (106,452,857 cycles, 8.05%)</title><rect x="0.1231%" y="837" width="8.0532%" height="15" fill="rgb(221,193,54)" fg:x="1627552" fg:w="106452857"/><text x="0.3731%" y="847.50">std::__cxx1..</text></g><g><title>__memset_avx512_unaligned_erms{libc.so.6} (4,199,149 cycles, 0.32%)</title><rect x="8.1763%" y="805" width="0.3177%" height="15" fill="rgb(248,212,6)" fg:x="108080409" fg:w="4199149"/><text x="8.4263%" y="815.50"></text></g><g><title>d2d_small_int{inlined} (6,309,603 cycles, 0.48%)</title><rect x="10.3542%" y="757" width="0.4773%" height="15" fill="rgb(208,68,35)" fg:x="136868760" fg:w="6309603"/><text x="10.6042%" y="767.50"></text></g><g><title>div10{inlined} (30,012,670 cycles, 2.27%)</title><rect x="17.3023%" y="741" width="2.2705%" height="15" fill="rgb(232,128,0)" fg:x="228713640" fg:w="30012670"/><text x="17.5523%" y="751.50">d..</text></g><g><title>mulShiftAll64{inlined} (3,550,154 cycles, 0.27%)</title><rect x="19.5728%" y="741" width="0.2686%" height="15" fill="rgb(207,160,47)" fg:x="258726310" fg:w="3550154"/><text x="19.8228%" y="751.50"></text></g><g><title>floating_to_shortest_scientific&lt;double&gt;{inlined} (129,138,903 cycles, 9.77%)</title><rect x="10.2282%" y="789" width="9.7694%" height="15" fill="rgb(228,23,34)" fg:x="135202866" fg:w="129138903"/><text x="10.4782%" y="799.50">floating_to_sh..</text></g><g><title>floating_to_fd64{inlined} (129,138,903 cycles, 9.77%)</title><rect x="10.2282%" y="773" width="9.7694%" height="15" fill="rgb(218,30,26)" fg:x="135202866" fg:w="129138903"/><text x="10.4782%" y="783.50">floating_to_fd..</text></g><g><title>d2d{inlined} (121,163,406 cycles, 9.17%)</title><rect x="10.8315%" y="757" width="9.1661%" height="15" fill="rgb(220,122,19)" fg:x="143178363" fg:w="121163406"/><text x="11.0815%" y="767.50">d2d{inlined}</text></g><g><title>get_mantissa_length{inlined} (8,849,091 cycles, 0.67%)</title><rect x="19.9976%" y="789" width="0.6694%" height="15" fill="rgb(250,228,42)" fg:x="264341769" fg:w="8849091"/><text x="20.2476%" y="799.50"></text></g><g><title>decimalLength17{inlined} (8,849,091 cycles, 0.67%)</title><rect x="19.9976%" y="773" width="0.6694%" height="15" fill="rgb(240,193,28)" fg:x="264341769" fg:w="8849091"/><text x="20.2476%" y="783.50"></text></g><g><title>memmove{inlined} (5,105,417 cycles, 0.39%)</title><rect x="20.6671%" y="789" width="0.3862%" height="15" fill="rgb(216,20,37)" fg:x="273190860" fg:w="5105417"/><text x="20.9171%" y="799.50"></text></g><g><title>unsigned int std::__detail::__to_chars_len&lt;unsigned long&gt;(unsigned long, int){inlined} (4,406,006 cycles, 0.33%)</title><rect x="21.3815%" y="741" width="0.3333%" height="15" fill="rgb(206,188,39)" fg:x="282635250" fg:w="4406006"/><text x="21.6315%" y="751.50"></text></g><g><title>std::to_chars_result std::__floating_to_chars_shortest&lt;double&gt;(char*, char*, double, std::chars_format) [clone .part.0]{libstdc++.so.6.0.35} (255,158,613 cycles, 19.30%)</title><rect x="8.8105%" y="805" width="19.3029%" height="15" fill="rgb(217,207,13)" fg:x="116462667" fg:w="255158613"/><text x="9.0605%" y="815.50">std::to_chars_result std::__fl..</text></g><g><title>std::to_chars(char*, char*, unsigned long, int){inlined} (93,325,003 cycles, 7.06%)</title><rect x="21.0533%" y="789" width="7.0601%" height="15" fill="rgb(231,73,38)" fg:x="278296277" fg:w="93325003"/><text x="21.3033%" y="799.50">std::to_c..</text></g><g><title>std::to_chars_result std::__to_chars_i&lt;unsigned long&gt;(char*, char*, unsigned long, int){inlined} (93,325,003 cycles, 7.06%)</title><rect x="21.0533%" y="773" width="7.0601%" height="15" fill="rgb(225,20,46)" fg:x="278296277" fg:w="93325003"/><text x="21.3033%" y="783.50">std::to_c..</text></g><g><title>std::to_chars_result std::__detail::__to_chars_10&lt;unsigned long&gt;(char*, char*, unsigned long){inlined} (91,998,376 cycles, 6.96%)</title><rect x="21.1536%" y="757" width="6.9597%" height="15" fill="rgb(210,31,41)" fg:x="279622904" fg:w="91998376"/><text x="21.4036%" y="767.50">std::to_c..</text></g><g><title>void std::__detail::__to_chars_10_impl&lt;unsigned long&gt;(char*, unsigned int, unsigned long){libstdc++.so.6.0.35} (84,580,024 cycles, 6.40%)</title><rect x="21.7148%" y="741" width="6.3985%" height="15" fill="rgb(221,200,47)" fg:x="287041256" fg:w="84580024"/><text x="21.9648%" y="751.50">void std..</text></g><g><title>operator()&lt;double&gt;{inlined} (264,957,651 cycles, 20.04%)</title><rect x="8.1763%" y="869" width="20.0442%" height="15" fill="rgb(226,26,5)" fg:x="108080409" fg:w="264957651"/><text x="8.4263%" y="879.50">operator()&lt;double&gt;{inlined}</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp; std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::append&lt;char*, void&gt;(char*, char*){inlined} (264,957,651 cycles, 20.04%)</title><rect x="8.1763%" y="853" width="20.0442%" height="15" fill="rgb(249,33,26)" fg:x="108080409" fg:w="264957651"/><text x="8.4263%" y="863.50">std::__cxx11::basic_string&lt;char..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::replace(__gnu_cxx::__normal_iterator&lt;char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; &gt;, __gnu_cxx::__normal_iterator&lt;char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; &gt;, char*, char*){inlined} (264,957,651 cycles, 20.04%)</title><rect x="8.1763%" y="837" width="20.0442%" height="15" fill="rgb(235,183,28)" fg:x="108080409" fg:w="264957651"/><text x="8.4263%" y="847.50">std::__cxx11::basic_string&lt;char..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::replace(unsigned long, unsigned long, char const*, unsigned long){inlined} (264,957,651 cycles, 20.04%)</title><rect x="8.1763%" y="821" width="20.0442%" height="15" fill="rgb(221,5,38)" fg:x="108080409" fg:w="264957651"/><text x="8.4263%" y="831.50">std::__cxx11::basic_string&lt;char..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (11,605,268 cycles, 0.88%)</title><rect x="28.4093%" y="869" width="0.8779%" height="15" fill="rgb(247,18,42)" fg:x="375533407" fg:w="11605268"/><text x="28.6593%" y="879.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_check_length(unsigned long, unsigned long, char const*) const{inlined} (2,881,551 cycles, 0.22%)</title><rect x="29.0693%" y="853" width="0.2180%" height="15" fill="rgb(241,131,45)" fg:x="384257124" fg:w="2881551"/><text x="29.3193%" y="863.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (77,175,960 cycles, 5.84%)</title><rect x="29.2873%" y="821" width="5.8384%" height="15" fill="rgb(249,31,29)" fg:x="387138675" fg:w="77175960"/><text x="29.5373%" y="831.50">__memmo..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_check_length(unsigned long, unsigned long, char const*) const{inlined} (2,883,070 cycles, 0.22%)</title><rect x="35.2379%" y="805" width="0.2181%" height="15" fill="rgb(225,111,53)" fg:x="465798387" fg:w="2883070"/><text x="35.4879%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::operator+=(char const*){inlined} (82,426,890 cycles, 6.24%)</title><rect x="29.2873%" y="869" width="6.2356%" height="15" fill="rgb(238,160,17)" fg:x="387138675" fg:w="82426890"/><text x="29.5373%" y="879.50">std::__c..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::append(char const*){inlined} (82,426,890 cycles, 6.24%)</title><rect x="29.2873%" y="853" width="6.2356%" height="15" fill="rgb(214,148,48)" fg:x="387138675" fg:w="82426890"/><text x="29.5373%" y="863.50">std::__c..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_check_length(unsigned long, unsigned long, char const*) const{inlined} (82,426,890 cycles, 6.24%)</title><rect x="29.2873%" y="837" width="6.2356%" height="15" fill="rgb(232,36,49)" fg:x="387138675" fg:w="82426890"/><text x="29.5373%" y="847.50">std::__c..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (5,250,930 cycles, 0.40%)</title><rect x="35.1257%" y="821" width="0.3972%" height="15" fill="rgb(209,103,24)" fg:x="464314635" fg:w="5250930"/><text x="35.3757%" y="831.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (183,404,480 cycles, 13.87%)</title><rect x="35.5229%" y="821" width="13.8747%" height="15" fill="rgb(229,88,8)" fg:x="469565565" fg:w="183404480"/><text x="35.7729%" y="831.50">__memmove_avx512_unal..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::operator+=(char){inlined} (188,274,404 cycles, 14.24%)</title><rect x="35.5229%" y="869" width="14.2431%" height="15" fill="rgb(213,181,19)" fg:x="469565565" fg:w="188274404"/><text x="35.7729%" y="879.50">std::__cxx11::basic_st..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::push_back(char){inlined} (188,274,404 cycles, 14.24%)</title><rect x="35.5229%" y="853" width="14.2431%" height="15" fill="rgb(254,191,54)" fg:x="469565565" fg:w="188274404"/><text x="35.7729%" y="863.50">std::__cxx11::basic_st..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::size() const{inlined} (188,274,404 cycles, 14.24%)</title><rect x="35.5229%" y="837" width="14.2431%" height="15" fill="rgb(241,83,37)" fg:x="469565565" fg:w="188274404"/><text x="35.7729%" y="847.50">std::__cxx11::basic_st..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (2,761,063 cycles, 0.21%)</title><rect x="49.5571%" y="821" width="0.2089%" height="15" fill="rgb(233,36,39)" fg:x="655078906" fg:w="2761063"/><text x="49.8071%" y="831.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (3,145,685 cycles, 0.24%)</title><rect x="50.7417%" y="853" width="0.2380%" height="15" fill="rgb(226,3,54)" fg:x="670737071" fg:w="3145685"/><text x="50.9917%" y="863.50"></text></g><g><title>esc{inlined} (28,998,873 cycles, 2.19%)</title><rect x="50.9796%" y="853" width="2.1938%" height="15" fill="rgb(245,192,40)" fg:x="673882756" fg:w="28998873"/><text x="51.2296%" y="863.50">e..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::operator+=(char){inlined} (13,069,311 cycles, 0.99%)</title><rect x="52.1847%" y="837" width="0.9887%" height="15" fill="rgb(238,167,29)" fg:x="689812318" fg:w="13069311"/><text x="52.4347%" y="847.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::push_back(char){inlined} (13,069,311 cycles, 0.99%)</title><rect x="52.1847%" y="821" width="0.9887%" height="15" fill="rgb(232,182,51)" fg:x="689812318" fg:w="13069311"/><text x="52.4347%" y="831.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp; std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::append&lt;char*, void&gt;(char*, char*){inlined} (102,544,523 cycles, 7.76%)</title><rect x="53.2813%" y="837" width="7.7576%" height="15" fill="rgb(231,60,39)" fg:x="704307344" fg:w="102544523"/><text x="53.5313%" y="847.50">std::__cxx1..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::replace(__gnu_cxx::__normal_iterator&lt;char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; &gt;, __gnu_cxx::__normal_iterator&lt;char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; &gt;, char*, char*){inlined} (102,544,523 cycles, 7.76%)</title><rect x="53.2813%" y="821" width="7.7576%" height="15" fill="rgb(208,69,12)" fg:x="704307344" fg:w="102544523"/><text x="53.5313%" y="831.50">std::__cxx1..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::replace(unsigned long, unsigned long, char const*, unsigned long){inlined} (102,544,523 cycles, 7.76%)</title><rect x="53.2813%" y="805" width="7.7576%" height="15" fill="rgb(235,93,37)" fg:x="704307344" fg:w="102544523"/><text x="53.5313%" y="815.50">std::__cxx1..</text></g><g><title>void std::__detail::__to_chars_10_impl&lt;unsigned int&gt;(char*, unsigned int, unsigned int){run-mariadb} (100,364,457 cycles, 7.59%)</title><rect x="53.4462%" y="789" width="7.5926%" height="15" fill="rgb(213,116,39)" fg:x="706487410" fg:w="100364457"/><text x="53.6962%" y="799.50">void std::..</text></g><g><title>operator()&lt;int&gt;{inlined} (113,044,513 cycles, 8.55%)</title><rect x="53.2813%" y="853" width="8.5519%" height="15" fill="rgb(222,207,29)" fg:x="704307344" fg:w="113044513"/><text x="53.5313%" y="863.50">operator()&lt;i..</text></g><g><title>std::to_chars(char*, char*, int, int){inlined} (10,499,990 cycles, 0.79%)</title><rect x="61.0388%" y="837" width="0.7943%" height="15" fill="rgb(206,96,30)" fg:x="806851867" fg:w="10499990"/><text x="61.2888%" y="847.50"></text></g><g><title>std::to_chars_result std::__to_chars_i&lt;int&gt;(char*, char*, int, int){inlined} (10,499,990 cycles, 0.79%)</title><rect x="61.0388%" y="821" width="0.7943%" height="15" fill="rgb(218,138,4)" fg:x="806851867" fg:w="10499990"/><text x="61.2888%" y="831.50"></text></g><g><title>std::to_chars_result std::__detail::__to_chars_10&lt;unsigned int&gt;(char*, char*, unsigned int){inlined} (10,499,990 cycles, 0.79%)</title><rect x="61.0388%" y="805" width="0.7943%" height="15" fill="rgb(250,191,14)" fg:x="806851867" fg:w="10499990"/><text x="61.2888%" y="815.50"></text></g><g><title>unsigned int std::__detail::__to_chars_len&lt;unsigned int&gt;(unsigned int, int){inlined} (7,569,384 cycles, 0.57%)</title><rect x="61.2605%" y="789" width="0.5726%" height="15" fill="rgb(239,60,40)" fg:x="809782473" fg:w="7569384"/><text x="61.5105%" y="799.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::basic_string(std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp;&amp;){inlined} (3,348,843 cycles, 0.25%)</title><rect x="62.4782%" y="821" width="0.2533%" height="15" fill="rgb(206,27,48)" fg:x="825877985" fg:w="3348843"/><text x="62.7282%" y="831.50"></text></g><g><title>std::char_traits&lt;char&gt;::copy(char*, char const*, unsigned long){inlined} (3,348,843 cycles, 0.25%)</title><rect x="62.4782%" y="805" width="0.2533%" height="15" fill="rgb(225,35,8)" fg:x="825877985" fg:w="3348843"/><text x="62.7282%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; std::operator+&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;(char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp;&amp;){inlined} (4,585,716 cycles, 0.35%)</title><rect x="62.4782%" y="837" width="0.3469%" height="15" fill="rgb(250,213,24)" fg:x="825877985" fg:w="4585716"/><text x="62.7282%" y="847.50"></text></g><g><title>unsigned int std::__detail::__to_chars_len&lt;unsigned int&gt;(unsigned int, int){inlined} (5,541,379 cycles, 0.42%)</title><rect x="62.8251%" y="821" width="0.4192%" height="15" fill="rgb(247,123,22)" fg:x="830463701" fg:w="5541379"/><text x="63.0751%" y="831.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_data() const{inlined} (10,412,364 cycles, 0.79%)</title><rect x="63.2443%" y="805" width="0.7877%" height="15" fill="rgb(231,138,38)" fg:x="836005080" fg:w="10412364"/><text x="63.4943%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::reserve(unsigned long){libstdc++.so.6.0.35} (10,412,364 cycles, 0.79%)</title><rect x="63.2443%" y="789" width="0.7877%" height="15" fill="rgb(231,145,46)" fg:x="836005080" fg:w="10412364"/><text x="63.4943%" y="799.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::capacity() const{inlined} (10,412,364 cycles, 0.79%)</title><rect x="63.2443%" y="773" width="0.7877%" height="15" fill="rgb(251,118,11)" fg:x="836005080" fg:w="10412364"/><text x="63.4943%" y="783.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_is_local() const{inlined} (10,412,364 cycles, 0.79%)</title><rect x="63.2443%" y="757" width="0.7877%" height="15" fill="rgb(217,147,25)" fg:x="836005080" fg:w="10412364"/><text x="63.4943%" y="767.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_local_data() const{inlined} (3,304,002 cycles, 0.25%)</title><rect x="63.7820%" y="741" width="0.2499%" height="15" fill="rgb(247,81,37)" fg:x="843113442" fg:w="3304002"/><text x="64.0320%" y="751.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::__resize_and_overwrite&lt;std::__cxx11::to_string(int)::{lambda(char*, unsigned long)#1}&gt;(unsigned long, std::__cxx11::to_string(int)::{lambda(char*, unsigned long)#1})::_Terminator::~_Terminator(){inlined} (19,281,728 cycles, 1.46%)</title><rect x="64.0320%" y="805" width="1.4587%" height="15" fill="rgb(209,12,38)" fg:x="846417444" fg:w="19281728"/><text x="64.2820%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_set_length(unsigned long){inlined} (19,281,728 cycles, 1.46%)</title><rect x="64.0320%" y="789" width="1.4587%" height="15" fill="rgb(227,1,9)" fg:x="846417444" fg:w="19281728"/><text x="64.2820%" y="799.50"></text></g><g><title>std::char_traits&lt;char&gt;::assign(char&amp;, char const&amp;){inlined} (19,281,728 cycles, 1.46%)</title><rect x="64.0320%" y="773" width="1.4587%" height="15" fill="rgb(248,47,43)" fg:x="846417444" fg:w="19281728"/><text x="64.2820%" y="783.50"></text></g><g><title>void std::__detail::__to_chars_10_impl&lt;unsigned int&gt;(char*, unsigned int, unsigned int){run-mariadb} (16,500,215 cycles, 1.25%)</title><rect x="64.2424%" y="757" width="1.2483%" height="15" fill="rgb(221,10,30)" fg:x="849198957" fg:w="16500215"/><text x="64.4924%" y="767.50"></text></g><g><title>row_b(int){run-mariadb} (50,651,002 cycles, 3.83%)</title><rect x="61.8332%" y="853" width="3.8318%" height="15" fill="rgb(210,229,1)" fg:x="817351857" fg:w="50651002"/><text x="62.0832%" y="863.50">row_..</text></g><g><title>std::__cxx11::to_string(int){inlined} (37,539,158 cycles, 2.84%)</title><rect x="62.8251%" y="837" width="2.8399%" height="15" fill="rgb(222,148,37)" fg:x="830463701" fg:w="37539158"/><text x="63.0751%" y="847.50">st..</text></g><g><title>void std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::__resize_and_overwrite&lt;std::__cxx11::to_string(int)::{lambda(char*, unsigned long)#1}&gt;(unsigned long, std::__cxx11::to_string(int)::{lambda(char*, unsigned long)#1}){inlined} (31,997,779 cycles, 2.42%)</title><rect x="63.2443%" y="821" width="2.4207%" height="15" fill="rgb(234,67,33)" fg:x="836005080" fg:w="31997779"/><text x="63.4943%" y="831.50">vo..</text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (102,126,920 cycles, 7.73%)</title><rect x="65.6649%" y="789" width="7.7260%" height="15" fill="rgb(247,98,35)" fg:x="868002859" fg:w="102126920"/><text x="65.9149%" y="799.50">__memmove_a..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_check_length(unsigned long, unsigned long, char const*) const{inlined} (10,449,874 cycles, 0.79%)</title><rect x="73.3909%" y="773" width="0.7905%" height="15" fill="rgb(247,138,52)" fg:x="970129779" fg:w="10449874"/><text x="73.6409%" y="783.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_local_data(){inlined} (115,620,194 cycles, 8.75%)</title><rect x="65.6649%" y="805" width="8.7467%" height="15" fill="rgb(213,79,30)" fg:x="868002859" fg:w="115620194"/><text x="65.9149%" y="815.50">std::__cxx11..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (13,493,274 cycles, 1.02%)</title><rect x="73.3909%" y="789" width="1.0208%" height="15" fill="rgb(246,177,23)" fg:x="970129779" fg:w="13493274"/><text x="73.6409%" y="799.50"></text></g><g><title>row_b{inlined} (226,658,958 cycles, 17.15%)</title><rect x="65.6649%" y="853" width="17.1469%" height="15" fill="rgb(230,62,27)" fg:x="868002859" fg:w="226658958"/><text x="65.9149%" y="863.50">row_b{inlined}</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt; std::operator+&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;(char const*, std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp;&amp;){inlined} (226,658,958 cycles, 17.15%)</title><rect x="65.6649%" y="837" width="17.1469%" height="15" fill="rgb(216,154,8)" fg:x="868002859" fg:w="226658958"/><text x="65.9149%" y="847.50">std::__cxx11::basic_string&lt;..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::basic_string(std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;&amp;&amp;){inlined} (226,658,958 cycles, 17.15%)</title><rect x="65.6649%" y="821" width="17.1469%" height="15" fill="rgb(244,35,45)" fg:x="868002859" fg:w="226658958"/><text x="65.9149%" y="831.50">std::__cxx11::basic_string&lt;..</text></g><g><title>std::char_traits&lt;char&gt;::copy(char*, char const*, unsigned long){inlined} (111,038,764 cycles, 8.40%)</title><rect x="74.4117%" y="805" width="8.4001%" height="15" fill="rgb(251,115,12)" fg:x="983623053" fg:w="111038764"/><text x="74.6617%" y="815.50">std::char_tr..</text></g><g><title>sql::SQLString::SQLString(char const*, unsigned long){libmariadbcpp.so} (12,369,004 cycles, 0.94%)</title><rect x="82.8118%" y="853" width="0.9357%" height="15" fill="rgb(240,54,50)" fg:x="1094661817" fg:w="12369004"/><text x="83.0618%" y="863.50"></text></g><g><title>sql::StringImp::createString(char const*, unsigned long){libmariadbcpp.so} (11,265,862 cycles, 0.85%)</title><rect x="82.8953%" y="837" width="0.8523%" height="15" fill="rgb(233,84,52)" fg:x="1095764959" fg:w="11265862"/><text x="83.1453%" y="847.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (11,265,862 cycles, 0.85%)</title><rect x="82.8953%" y="821" width="0.8523%" height="15" fill="rgb(207,117,47)" fg:x="1095764959" fg:w="11265862"/><text x="83.1453%" y="831.50"></text></g><g><title>ma_recv{inlined} (5,049,392 cycles, 0.38%)</title><rect x="84.6572%" y="693" width="0.3820%" height="15" fill="rgb(249,43,39)" fg:x="1119055643" fg:w="5049392"/><text x="84.9072%" y="703.50"></text></g><g><title>recv{libc.so.6} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="677" width="0.2516%" height="15" fill="rgb(209,38,44)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="687.50"></text></g><g><title>__syscall_cancel{libc.so.6} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="661" width="0.2516%" height="15" fill="rgb(236,212,23)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="671.50"></text></g><g><title>__internal_syscall_cancel{inlined} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="645" width="0.2516%" height="15" fill="rgb(242,79,21)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="655.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="629" width="0.2516%" height="15" fill="rgb(211,96,35)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="639.50"></text></g><g><title>do_syscall_64{kernel} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="613" width="0.2516%" height="15" fill="rgb(253,215,40)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="623.50"></text></g><g><title>x64_sys_call{kernel} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="597" width="0.2516%" height="15" fill="rgb(211,81,21)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="607.50"></text></g><g><title>__x64_sys_recvfrom{kernel} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="581" width="0.2516%" height="15" fill="rgb(208,190,38)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="591.50"></text></g><g><title>__sys_recvfrom{kernel} (3,325,326 cycles, 0.25%)</title><rect x="84.7877%" y="565" width="0.2516%" height="15" fill="rgb(235,213,38)" fg:x="1120779709" fg:w="3325326"/><text x="85.0377%" y="575.50"></text></g><g><title>mthd_my_read_query_result{libmariadb.so.3} (20,035,919 cycles, 1.52%)</title><rect x="84.0705%" y="805" width="1.5157%" height="15" fill="rgb(237,122,38)" fg:x="1111299220" fg:w="20035919"/><text x="84.3205%" y="815.50"></text></g><g><title>ma_net_safe_read{libmariadb.so.3} (20,035,919 cycles, 1.52%)</title><rect x="84.0705%" y="789" width="1.5157%" height="15" fill="rgb(244,218,35)" fg:x="1111299220" fg:w="20035919"/><text x="84.3205%" y="799.50"></text></g><g><title>ma_net_read{libmariadb.so.3} (20,035,919 cycles, 1.52%)</title><rect x="84.0705%" y="773" width="1.5157%" height="15" fill="rgb(240,68,47)" fg:x="1111299220" fg:w="20035919"/><text x="84.3205%" y="783.50"></text></g><g><title>ma_real_read{libmariadb.so.3} (20,035,919 cycles, 1.52%)</title><rect x="84.0705%" y="757" width="1.5157%" height="15" fill="rgb(210,16,53)" fg:x="1111299220" fg:w="20035919"/><text x="84.3205%" y="767.50"></text></g><g><title>ma_pvio_cache_read{libmariadb.so.3} (12,279,496 cycles, 0.93%)</title><rect x="84.6572%" y="741" width="0.9290%" height="15" fill="rgb(235,124,12)" fg:x="1119055643" fg:w="12279496"/><text x="84.9072%" y="751.50"></text></g><g><title>ma_pvio_read{libmariadb.so.3} (12,279,496 cycles, 0.93%)</title><rect x="84.6572%" y="725" width="0.9290%" height="15" fill="rgb(224,169,11)" fg:x="1119055643" fg:w="12279496"/><text x="84.9072%" y="735.50"></text></g><g><title>pvio_socket_read{libmariadb.so.3} (12,279,496 cycles, 0.93%)</title><rect x="84.6572%" y="709" width="0.9290%" height="15" fill="rgb(250,166,2)" fg:x="1119055643" fg:w="12279496"/><text x="84.9072%" y="719.50"></text></g><g><title>pvio_socket_wait_io_or_timeout{libmariadb.so.3} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="693" width="0.5470%" height="15" fill="rgb(242,216,29)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="703.50"></text></g><g><title>poll{inlined} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="677" width="0.5470%" height="15" fill="rgb(230,116,27)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="687.50"></text></g><g><title>__poll{libc.so.6} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="661" width="0.5470%" height="15" fill="rgb(228,99,48)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="671.50"></text></g><g><title>__syscall_cancel{libc.so.6} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="645" width="0.5470%" height="15" fill="rgb(253,11,6)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="655.50"></text></g><g><title>__internal_syscall_cancel{inlined} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="629" width="0.5470%" height="15" fill="rgb(247,143,39)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="639.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="613" width="0.5470%" height="15" fill="rgb(236,97,10)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="623.50"></text></g><g><title>do_syscall_64{kernel} (7,230,104 cycles, 0.55%)</title><rect x="85.0392%" y="597" width="0.5470%" height="15" fill="rgb(233,208,19)" fg:x="1124105035" fg:w="7230104"/><text x="85.2892%" y="607.50"></text></g><g><title>x64_sys_call{kernel} (6,094,171 cycles, 0.46%)</title><rect x="85.1252%" y="581" width="0.4610%" height="15" fill="rgb(216,164,2)" fg:x="1125240968" fg:w="6094171"/><text x="85.3752%" y="591.50"></text></g><g><title>__x64_sys_poll{kernel} (6,094,171 cycles, 0.46%)</title><rect x="85.1252%" y="565" width="0.4610%" height="15" fill="rgb(220,129,5)" fg:x="1125240968" fg:w="6094171"/><text x="85.3752%" y="575.50"></text></g><g><title>do_sys_poll{kernel} (6,094,171 cycles, 0.46%)</title><rect x="85.1252%" y="549" width="0.4610%" height="15" fill="rgb(242,17,10)" fg:x="1125240968" fg:w="6094171"/><text x="85.3752%" y="559.50"></text></g><g><title>do_poll.constprop.0{kernel} (3,384,237 cycles, 0.26%)</title><rect x="85.3302%" y="533" width="0.2560%" height="15" fill="rgb(242,107,0)" fg:x="1127950902" fg:w="3384237"/><text x="85.5802%" y="543.50"></text></g><g><title>sk_page_frag_refill{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="501" width="0.5663%" height="15" fill="rgb(251,28,31)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="511.50"></text></g><g><title>skb_page_frag_refill{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="485" width="0.5663%" height="15" fill="rgb(233,223,10)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="495.50"></text></g><g><title>alloc_pages_noprof{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="469" width="0.5663%" height="15" fill="rgb(215,21,27)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="479.50"></text></g><g><title>alloc_pages_mpol{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="453" width="0.5663%" height="15" fill="rgb(232,23,21)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="463.50"></text></g><g><title>__alloc_frozen_pages_noprof{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="437" width="0.5663%" height="15" fill="rgb(244,5,23)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="447.50"></text></g><g><title>get_page_from_freelist{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="421" width="0.5663%" height="15" fill="rgb(226,81,46)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="431.50"></text></g><g><title>post_alloc_hook{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="405" width="0.5663%" height="15" fill="rgb(247,70,30)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="415.50"></text></g><g><title>kernel_init_pages{kernel} (7,485,673 cycles, 0.57%)</title><rect x="86.4548%" y="389" width="0.5663%" height="15" fill="rgb(212,68,19)" fg:x="1142816978" fg:w="7485673"/><text x="86.7048%" y="399.50"></text></g><g><title>_raw_spin_lock_bh{kernel} (4,400,580 cycles, 0.33%)</title><rect x="87.3679%" y="325" width="0.3329%" height="15" fill="rgb(240,187,13)" fg:x="1154887011" fg:w="4400580"/><text x="87.6179%" y="335.50"></text></g><g><title>ipv4_conntrack_local{kernel} (7,637,562 cycles, 0.58%)</title><rect x="87.3679%" y="357" width="0.5778%" height="15" fill="rgb(223,113,26)" fg:x="1154887011" fg:w="7637562"/><text x="87.6179%" y="367.50"></text></g><g><title>nf_conntrack_in{kernel} (7,637,562 cycles, 0.58%)</title><rect x="87.3679%" y="341" width="0.5778%" height="15" fill="rgb(206,192,2)" fg:x="1154887011" fg:w="7637562"/><text x="87.6179%" y="351.50"></text></g><g><title>resolve_normal_ct{kernel} (3,236,982 cycles, 0.24%)</title><rect x="87.7008%" y="325" width="0.2449%" height="15" fill="rgb(241,108,4)" fg:x="1159287591" fg:w="3236982"/><text x="87.9508%" y="335.50"></text></g><g><title>__nf_conntrack_find_get{kernel} (3,236,982 cycles, 0.24%)</title><rect x="87.7008%" y="309" width="0.2449%" height="15" fill="rgb(247,173,49)" fg:x="1159287591" fg:w="3236982"/><text x="87.9508%" y="319.50"></text></g><g><title>__ip_local_out{kernel} (11,711,755 cycles, 0.89%)</title><rect x="87.1935%" y="389" width="0.8860%" height="15" fill="rgb(224,114,35)" fg:x="1152581034" fg:w="11711755"/><text x="87.4435%" y="399.50"></text></g><g><title>nf_hook_slow{kernel} (9,405,778 cycles, 0.71%)</title><rect x="87.3679%" y="373" width="0.7116%" height="15" fill="rgb(245,159,27)" fg:x="1154887011" fg:w="9405778"/><text x="87.6179%" y="383.50"></text></g><g><title>tcp_in_ack_event{kernel} (4,053,958 cycles, 0.31%)</title><rect x="88.6656%" y="37" width="0.3067%" height="15" fill="rgb(245,172,44)" fg:x="1172041139" fg:w="4053958"/><text x="88.9156%" y="47.50"></text></g><g><title>ip_local_deliver_finish{kernel} (13,031,192 cycles, 0.99%)</title><rect x="88.2357%" y="117" width="0.9858%" height="15" fill="rgb(236,23,11)" fg:x="1166358094" fg:w="13031192"/><text x="88.4857%" y="127.50"></text></g><g><title>ip_protocol_deliver_rcu{kernel} (13,031,192 cycles, 0.99%)</title><rect x="88.2357%" y="101" width="0.9858%" height="15" fill="rgb(205,117,38)" fg:x="1166358094" fg:w="13031192"/><text x="88.4857%" y="111.50"></text></g><g><title>tcp_v4_rcv{kernel} (13,031,192 cycles, 0.99%)</title><rect x="88.2357%" y="85" width="0.9858%" height="15" fill="rgb(237,72,25)" fg:x="1166358094" fg:w="13031192"/><text x="88.4857%" y="95.50"></text></g><g><title>tcp_v4_do_rcv{kernel} (10,658,585 cycles, 0.81%)</title><rect x="88.4152%" y="69" width="0.8063%" height="15" fill="rgb(244,70,9)" fg:x="1168730701" fg:w="10658585"/><text x="88.6652%" y="79.50"></text></g><g><title>tcp_rcv_established{kernel} (10,658,585 cycles, 0.81%)</title><rect x="88.4152%" y="53" width="0.8063%" height="15" fill="rgb(217,125,39)" fg:x="1168730701" fg:w="10658585"/><text x="88.6652%" y="63.50"></text></g><g><title>ip_local_deliver{kernel} (14,575,268 cycles, 1.10%)</title><rect x="88.2357%" y="133" width="1.1026%" height="15" fill="rgb(235,36,10)" fg:x="1166358094" fg:w="14575268"/><text x="88.4857%" y="143.50"></text></g><g><title>__napi_poll{kernel} (17,579,739 cycles, 1.33%)</title><rect x="88.2357%" y="213" width="1.3299%" height="15" fill="rgb(251,123,47)" fg:x="1166358094" fg:w="17579739"/><text x="88.4857%" y="223.50"></text></g><g><title>process_backlog{kernel} (17,579,739 cycles, 1.33%)</title><rect x="88.2357%" y="197" width="1.3299%" height="15" fill="rgb(221,13,13)" fg:x="1166358094" fg:w="17579739"/><text x="88.4857%" y="207.50"></text></g><g><title>__netif_receive_skb{kernel} (17,579,739 cycles, 1.33%)</title><rect x="88.2357%" y="181" width="1.3299%" height="15" fill="rgb(238,131,9)" fg:x="1166358094" fg:w="17579739"/><text x="88.4857%" y="191.50"></text></g><g><title>__netif_receive_skb_one_core{kernel} (17,579,739 cycles, 1.33%)</title><rect x="88.2357%" y="165" width="1.3299%" height="15" fill="rgb(211,50,8)" fg:x="1166358094" fg:w="17579739"/><text x="88.4857%" y="175.50"></text></g><g><title>ip_rcv{kernel} (17,579,739 cycles, 1.33%)</title><rect x="88.2357%" y="149" width="1.3299%" height="15" fill="rgb(245,182,24)" fg:x="1166358094" fg:w="17579739"/><text x="88.4857%" y="159.50"></text></g><g><title>__local_bh_enable_ip{kernel} (18,432,407 cycles, 1.39%)</title><rect x="88.2357%" y="293" width="1.3944%" height="15" fill="rgb(242,14,37)" fg:x="1166358094" fg:w="18432407"/><text x="88.4857%" y="303.50"></text></g><g><title>do_softirq.part.0{kernel} (18,432,407 cycles, 1.39%)</title><rect x="88.2357%" y="277" width="1.3944%" height="15" fill="rgb(246,228,12)" fg:x="1166358094" fg:w="18432407"/><text x="88.4857%" y="287.50"></text></g><g><title>__do_softirq{kernel} (18,432,407 cycles, 1.39%)</title><rect x="88.2357%" y="261" width="1.3944%" height="15" fill="rgb(213,55,15)" fg:x="1166358094" fg:w="18432407"/><text x="88.4857%" y="271.50"></text></g><g><title>handle_softirqs{kernel} (18,432,407 cycles, 1.39%)</title><rect x="88.2357%" y="245" width="1.3944%" height="15" fill="rgb(209,9,3)" fg:x="1166358094" fg:w="18432407"/><text x="88.4857%" y="255.50"></text></g><g><title>net_rx_action{kernel} (18,432,407 cycles, 1.39%)</title><rect x="88.2357%" y="229" width="1.3944%" height="15" fill="rgb(230,59,30)" fg:x="1166358094" fg:w="18432407"/><text x="88.4857%" y="239.50"></text></g><g><title>ip_queue_xmit{kernel} (35,340,518 cycles, 2.67%)</title><rect x="87.0211%" y="437" width="2.6735%" height="15" fill="rgb(209,121,21)" fg:x="1150302651" fg:w="35340518"/><text x="87.2711%" y="447.50">ip..</text></g><g><title>__ip_queue_xmit{kernel} (35,340,518 cycles, 2.67%)</title><rect x="87.0211%" y="421" width="2.6735%" height="15" fill="rgb(220,109,13)" fg:x="1150302651" fg:w="35340518"/><text x="87.2711%" y="431.50">__..</text></g><g><title>ip_local_out{kernel} (33,062,135 cycles, 2.50%)</title><rect x="87.1935%" y="405" width="2.5012%" height="15" fill="rgb(232,18,1)" fg:x="1152581034" fg:w="33062135"/><text x="87.4435%" y="415.50">ip..</text></g><g><title>ip_output{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="389" width="1.4589%" height="15" fill="rgb(215,41,42)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="399.50"></text></g><g><title>ip_finish_output{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="373" width="1.4589%" height="15" fill="rgb(224,123,36)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="383.50"></text></g><g><title>__ip_finish_output{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="357" width="1.4589%" height="15" fill="rgb(240,125,3)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="367.50"></text></g><g><title>ip_finish_output2{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="341" width="1.4589%" height="15" fill="rgb(205,98,50)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="351.50"></text></g><g><title>neigh_hh_output{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="325" width="1.4589%" height="15" fill="rgb(205,185,37)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="335.50"></text></g><g><title>__dev_queue_xmit{kernel} (19,285,075 cycles, 1.46%)</title><rect x="88.2357%" y="309" width="1.4589%" height="15" fill="rgb(238,207,15)" fg:x="1166358094" fg:w="19285075"/><text x="88.4857%" y="319.50"></text></g><g><title>tcp_push{kernel} (37,999,703 cycles, 2.87%)</title><rect x="87.0211%" y="501" width="2.8747%" height="15" fill="rgb(213,199,42)" fg:x="1150302651" fg:w="37999703"/><text x="87.2711%" y="511.50">tc..</text></g><g><title>__tcp_push_pending_frames{kernel} (37,999,703 cycles, 2.87%)</title><rect x="87.0211%" y="485" width="2.8747%" height="15" fill="rgb(235,201,11)" fg:x="1150302651" fg:w="37999703"/><text x="87.2711%" y="495.50">__..</text></g><g><title>tcp_write_xmit{kernel} (37,999,703 cycles, 2.87%)</title><rect x="87.0211%" y="469" width="2.8747%" height="15" fill="rgb(207,46,11)" fg:x="1150302651" fg:w="37999703"/><text x="87.2711%" y="479.50">tc..</text></g><g><title>__tcp_transmit_skb{kernel} (37,999,703 cycles, 2.87%)</title><rect x="87.0211%" y="453" width="2.8747%" height="15" fill="rgb(241,35,35)" fg:x="1150302651" fg:w="37999703"/><text x="87.2711%" y="463.50">__..</text></g><g><title>skb_clone{kernel} (2,659,185 cycles, 0.20%)</title><rect x="89.6946%" y="437" width="0.2012%" height="15" fill="rgb(243,32,47)" fg:x="1185643169" fg:w="2659185"/><text x="89.9446%" y="447.50"></text></g><g><title>__copy_skb_header{kernel} (2,659,185 cycles, 0.20%)</title><rect x="89.6946%" y="421" width="0.2012%" height="15" fill="rgb(247,202,23)" fg:x="1185643169" fg:w="2659185"/><text x="89.9446%" y="431.50"></text></g><g><title>sql::mariadb::MariaDbStatement::executeInternal(sql::SQLString const&amp;, int, int){libmariadbcpp.so} (84,113,916 cycles, 6.36%)</title><rect x="83.7475%" y="853" width="6.3633%" height="15" fill="rgb(219,102,11)" fg:x="1107030821" fg:w="84113916"/><text x="83.9975%" y="863.50">sql::mar..</text></g><g><title>sql::mariadb::capi::QueryProtocol::executeQuery(bool, sql::mariadb::Results*, sql::SQLString const&amp;){libmariadbcpp.so} (79,845,517 cycles, 6.04%)</title><rect x="84.0705%" y="837" width="6.0404%" height="15" fill="rgb(243,110,44)" fg:x="1111299220" fg:w="79845517"/><text x="84.3205%" y="847.50">sql::mar..</text></g><g><title>sql::mariadb::capi::ConnectProtocol::realQuery(sql::SQLString const&amp;){libmariadbcpp.so} (79,845,517 cycles, 6.04%)</title><rect x="84.0705%" y="821" width="6.0404%" height="15" fill="rgb(222,74,54)" fg:x="1111299220" fg:w="79845517"/><text x="84.3205%" y="831.50">sql::mar..</text></g><g><title>mysql_real_query@libmariadbclient_18{libmariadb.so.3} (59,809,598 cycles, 4.52%)</title><rect x="85.5862%" y="805" width="4.5246%" height="15" fill="rgb(216,99,12)" fg:x="1131335139" fg:w="59809598"/><text x="85.8362%" y="815.50">mysql..</text></g><g><title>mthd_my_send_cmd{libmariadb.so.3} (59,809,598 cycles, 4.52%)</title><rect x="85.5862%" y="789" width="4.5246%" height="15" fill="rgb(226,22,26)" fg:x="1131335139" fg:w="59809598"/><text x="85.8362%" y="799.50">mthd_..</text></g><g><title>ma_net_write_command{libmariadb.so.3} (59,809,598 cycles, 4.52%)</title><rect x="85.5862%" y="773" width="4.5246%" height="15" fill="rgb(217,163,10)" fg:x="1131335139" fg:w="59809598"/><text x="85.8362%" y="783.50">ma_ne..</text></g><g><title>ma_net_write_buff{libmariadb.so.3} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="757" width="4.4161%" height="15" fill="rgb(213,25,53)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="767.50">ma_ne..</text></g><g><title>ma_net_real_write{libmariadb.so.3} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="741" width="4.4161%" height="15" fill="rgb(252,105,26)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="751.50">ma_ne..</text></g><g><title>ma_pvio_write{libmariadb.so.3} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="725" width="4.4161%" height="15" fill="rgb(220,39,43)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="735.50">ma_pv..</text></g><g><title>pvio_socket_write{libmariadb.so.3} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="709" width="4.4161%" height="15" fill="rgb(229,68,48)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="719.50">pvio_..</text></g><g><title>ma_send{inlined} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="693" width="4.4161%" height="15" fill="rgb(252,8,32)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="703.50">ma_se..</text></g><g><title>send{libc.so.6} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="677" width="4.4161%" height="15" fill="rgb(223,20,43)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="687.50">send{..</text></g><g><title>__syscall_cancel{libc.so.6} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="661" width="4.4161%" height="15" fill="rgb(229,81,49)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="671.50">__sys..</text></g><g><title>__internal_syscall_cancel{inlined} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="645" width="4.4161%" height="15" fill="rgb(236,28,36)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="655.50">__int..</text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="629" width="4.4161%" height="15" fill="rgb(249,185,26)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="639.50">entry..</text></g><g><title>do_syscall_64{kernel} (58,374,597 cycles, 4.42%)</title><rect x="85.6947%" y="613" width="4.4161%" height="15" fill="rgb(249,174,33)" fg:x="1132770140" fg:w="58374597"/><text x="85.9447%" y="623.50">do_sy..</text></g><g><title>x64_sys_call{kernel} (57,521,929 cycles, 4.35%)</title><rect x="85.7592%" y="597" width="4.3516%" height="15" fill="rgb(233,201,37)" fg:x="1133622808" fg:w="57521929"/><text x="86.0092%" y="607.50">x64_s..</text></g><g><title>__x64_sys_sendto{kernel} (57,521,929 cycles, 4.35%)</title><rect x="85.7592%" y="581" width="4.3516%" height="15" fill="rgb(221,78,26)" fg:x="1133622808" fg:w="57521929"/><text x="86.0092%" y="591.50">__x64..</text></g><g><title>__sys_sendto{kernel} (57,521,929 cycles, 4.35%)</title><rect x="85.7592%" y="565" width="4.3516%" height="15" fill="rgb(250,127,30)" fg:x="1133622808" fg:w="57521929"/><text x="86.0092%" y="575.50">__sys..</text></g><g><title>inet_sendmsg{kernel} (57,521,929 cycles, 4.35%)</title><rect x="85.7592%" y="549" width="4.3516%" height="15" fill="rgb(230,49,44)" fg:x="1133622808" fg:w="57521929"/><text x="86.0092%" y="559.50">inet_..</text></g><g><title>tcp_sendmsg{kernel} (57,521,929 cycles, 4.35%)</title><rect x="85.7592%" y="533" width="4.3516%" height="15" fill="rgb(229,67,23)" fg:x="1133622808" fg:w="57521929"/><text x="86.0092%" y="543.50">tcp_s..</text></g><g><title>tcp_sendmsg_locked{kernel} (56,637,821 cycles, 4.28%)</title><rect x="85.8261%" y="517" width="4.2847%" height="15" fill="rgb(249,83,47)" fg:x="1134506916" fg:w="56637821"/><text x="86.0761%" y="527.50">tcp_s..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (2,709,934 cycles, 0.21%)</title><rect x="90.3557%" y="853" width="0.2050%" height="15" fill="rgb(215,43,3)" fg:x="1194382400" fg:w="2709934"/><text x="90.6057%" y="863.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_check_length(unsigned long, unsigned long, char const*) const{inlined} (2,709,934 cycles, 0.21%)</title><rect x="90.3557%" y="837" width="0.2050%" height="15" fill="rgb(238,154,13)" fg:x="1194382400" fg:w="2709934"/><text x="90.6057%" y="847.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_set_length(unsigned long){inlined} (7,227,693 cycles, 0.55%)</title><rect x="90.9574%" y="821" width="0.5468%" height="15" fill="rgb(219,56,2)" fg:x="1202335358" fg:w="7227693"/><text x="91.2074%" y="831.50"></text></g><g><title>std::char_traits&lt;char&gt;::assign(char&amp;, char const&amp;){inlined} (5,016,199 cycles, 0.38%)</title><rect x="91.1247%" y="805" width="0.3795%" height="15" fill="rgb(233,0,4)" fg:x="1204546852" fg:w="5016199"/><text x="91.3747%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::capacity() const{inlined} (8,846,677 cycles, 0.67%)</title><rect x="91.5042%" y="821" width="0.6693%" height="15" fill="rgb(235,30,7)" fg:x="1209563051" fg:w="8846677"/><text x="91.7542%" y="831.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_is_local() const{inlined} (8,846,677 cycles, 0.67%)</title><rect x="91.5042%" y="805" width="0.6693%" height="15" fill="rgb(250,79,13)" fg:x="1209563051" fg:w="8846677"/><text x="91.7542%" y="815.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_data() const{inlined} (8,846,677 cycles, 0.67%)</title><rect x="91.5042%" y="789" width="0.6693%" height="15" fill="rgb(211,146,34)" fg:x="1209563051" fg:w="8846677"/><text x="91.7542%" y="799.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (68,031,779 cycles, 5.15%)</title><rect x="92.2379%" y="805" width="5.1466%" height="15" fill="rgb(228,22,38)" fg:x="1219262396" fg:w="68031779"/><text x="92.4879%" y="815.50">__memm..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_disjunct(char const*) const{inlined} (3,088,291 cycles, 0.23%)</title><rect x="97.9940%" y="789" width="0.2336%" height="15" fill="rgb(235,168,5)" fg:x="1295350412" fg:w="3088291"/><text x="98.2440%" y="799.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_set_length(unsigned long){inlined} (5,781,463 cycles, 0.44%)</title><rect x="98.2277%" y="789" width="0.4374%" height="15" fill="rgb(221,155,16)" fg:x="1298438703" fg:w="5781463"/><text x="98.4777%" y="799.50"></text></g><g><title>std::char_traits&lt;char&gt;::assign(char&amp;, char const&amp;){inlined} (3,314,086 cycles, 0.25%)</title><rect x="98.4143%" y="773" width="0.2507%" height="15" fill="rgb(215,215,53)" fg:x="1300906080" fg:w="3314086"/><text x="98.6643%" y="783.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::operator+=(char){inlined} (113,190,582 cycles, 8.56%)</title><rect x="90.6611%" y="853" width="8.5629%" height="15" fill="rgb(223,4,10)" fg:x="1198418961" fg:w="113190582"/><text x="90.9111%" y="863.50">std::__cxx11..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::push_back(char){inlined} (113,190,582 cycles, 8.56%)</title><rect x="90.6611%" y="837" width="8.5629%" height="15" fill="rgb(234,103,6)" fg:x="1198418961" fg:w="113190582"/><text x="90.9111%" y="847.50">std::__cxx11..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::size() const{inlined} (93,199,815 cycles, 7.05%)</title><rect x="92.1734%" y="821" width="7.0506%" height="15" fill="rgb(227,97,0)" fg:x="1218409728" fg:w="93199815"/><text x="92.4234%" y="831.50">std::__cx..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_replace(unsigned long, unsigned long, char const*, unsigned long){libstdc++.so.6.0.35} (24,315,368 cycles, 1.84%)</title><rect x="97.3846%" y="805" width="1.8395%" height="15" fill="rgb(234,150,53)" fg:x="1287294175" fg:w="24315368"/><text x="97.6346%" y="815.50">s..</text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_S_copy(char*, char const*, unsigned long){inlined} (7,389,377 cycles, 0.56%)</title><rect x="98.6650%" y="789" width="0.5590%" height="15" fill="rgb(228,201,54)" fg:x="1304220166" fg:w="7389377"/><text x="98.9150%" y="799.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_S_copy(char*, char const*, unsigned long){inlined} (7,389,377 cycles, 0.56%)</title><rect x="98.6650%" y="773" width="0.5590%" height="15" fill="rgb(222,22,37)" fg:x="1304220166" fg:w="7389377"/><text x="98.9150%" y="783.50"></text></g><g><title>std::char_traits&lt;char&gt;::copy(char*, char const*, unsigned long){inlined} (7,389,377 cycles, 0.56%)</title><rect x="98.6650%" y="757" width="0.5590%" height="15" fill="rgb(237,53,32)" fg:x="1304220166" fg:w="7389377"/><text x="98.9150%" y="767.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::~basic_string(){inlined} (3,318,498 cycles, 0.25%)</title><rect x="99.2241%" y="853" width="0.2510%" height="15" fill="rgb(233,25,53)" fg:x="1311609543" fg:w="3318498"/><text x="99.4741%" y="863.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_dispose(){inlined} (3,318,498 cycles, 0.25%)</title><rect x="99.2241%" y="837" width="0.2510%" height="15" fill="rgb(210,40,34)" fg:x="1311609543" fg:w="3318498"/><text x="99.4741%" y="847.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_is_local() const{inlined} (3,318,498 cycles, 0.25%)</title><rect x="99.2241%" y="821" width="0.2510%" height="15" fill="rgb(241,220,44)" fg:x="1311609543" fg:w="3318498"/><text x="99.4741%" y="831.50"></text></g><g><title>std::__cxx11::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::_M_data() const{inlined} (3,318,498 cycles, 0.25%)</title><rect x="99.2241%" y="805" width="0.2510%" height="15" fill="rgb(235,28,35)" fg:x="1311609543" fg:w="3318498"/><text x="99.4741%" y="815.50"></text></g><g><title>t6(sql::Connection*){run-mariadb} (658,891,422 cycles, 49.85%)</title><rect x="49.8584%" y="869" width="49.8455%" height="15" fill="rgb(210,56,17)" fg:x="659061329" fg:w="658891422"/><text x="50.1084%" y="879.50">t6(sql::Connection*){run-mariadb}</text></g><g><title>void std::__detail::__to_chars_10_impl&lt;unsigned int&gt;(char*, unsigned int, unsigned int){run-mariadb} (3,024,710 cycles, 0.23%)</title><rect x="99.4751%" y="853" width="0.2288%" height="15" fill="rgb(224,130,29)" fg:x="1314928041" fg:w="3024710"/><text x="99.7251%" y="863.50"></text></g><g><title>all (1,321,866,519 cycles, 100%)</title><rect x="0.0000%" y="981" width="100.0000%" height="15" fill="rgb(235,212,8)" fg:x="0" fg:w="1321866519"/><text x="0.2500%" y="991.50"></text></g><g><title>run-mariadb (1,321,866,519 cycles, 100.00%)</title><rect x="0.0000%" y="965" width="100.0000%" height="15" fill="rgb(223,33,50)" fg:x="0" fg:w="1321866519"/><text x="0.2500%" y="975.50">run-mariadb</text></g><g><title>_start{run-mariadb} (1,320,240,825 cycles, 99.88%)</title><rect x="0.1230%" y="949" width="99.8770%" height="15" fill="rgb(219,149,13)" fg:x="1625694" fg:w="1320240825"/><text x="0.3730%" y="959.50">_start{run-mariadb}</text></g><g><title>__libc_start_main@@GLIBC_2.34{libc.so.6} (1,320,240,825 cycles, 99.88%)</title><rect x="0.1230%" y="933" width="99.8770%" height="15" fill="rgb(250,156,29)" fg:x="1625694" fg:w="1320240825"/><text x="0.3730%" y="943.50">__libc_start_main@@GLIBC_2.34{libc.so.6}</text></g><g><title>call_init{inlined} (1,320,240,825 cycles, 99.88%)</title><rect x="0.1230%" y="917" width="99.8770%" height="15" fill="rgb(216,193,19)" fg:x="1625694" fg:w="1320240825"/><text x="0.3730%" y="927.50">call_init{inlined}</text></g><g><title>__libc_start_call_main{libc.so.6} (1,320,240,825 cycles, 99.88%)</title><rect x="0.1230%" y="901" width="99.8770%" height="15" fill="rgb(216,135,14)" fg:x="1625694" fg:w="1320240825"/><text x="0.3730%" y="911.50">__libc_start_call_main{libc.so.6}</text></g><g><title>main{run-mariadb} (1,320,240,825 cycles, 99.88%)</title><rect x="0.1230%" y="885" width="99.8770%" height="15" fill="rgb(241,47,5)" fg:x="1625694" fg:w="1320240825"/><text x="0.3730%" y="895.50">main{run-mariadb}</text></g><g><title>void std::__detail::__to_chars_10_impl&lt;unsigned int&gt;(char*, unsigned int, unsigned int){run-mariadb} (3,913,768 cycles, 0.30%)</title><rect x="99.7039%" y="869" width="0.2961%" height="15" fill="rgb(233,42,35)" fg:x="1317952751" fg:w="3913768"/><text x="99.9539%" y="879.50"></text></g></svg></svg>

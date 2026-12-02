@@ -6,6 +6,7 @@
  * connection from env: DB_HOST DB_PORT DB_SOCKET DB_USER DB_PASS DB_NAME DB_CA DB_TLS(off|on|verify) DATA_DIR
  */
 #include "bench.h"
+#include "ryu/ryu.h"
 #include <mysql.h>
 #include <errno.h>
 
@@ -242,15 +243,33 @@ static void t5(char *ck) {
 #define T6_ROWS 1000000
 #define T6_BATCH 1000
 static void row_b(int i, char *buf) { sprintf(buf, i % 10 == 0 ? "o'k-%d" : "name-%d", i); }
+static char *put_int(char *p, long long v) {   /* decimal digits of v at p; returns the end */
+  char t[24]; int n = 0; int neg = v < 0; unsigned long long u = neg ? -(unsigned long long)v : (unsigned long long)v;
+  do { t[n++] = '0' + u % 10; u /= 10; } while (u);
+  if (neg) *p++ = '-';
+  while (n) *p++ = t[--n];
+  return p;
+}
+static size_t row_b_fast(int i, char *buf) {   /* same text as row_b without printf */
+  char *p = buf;
+  if (i % 10 == 0) { memcpy(p, "o'k-", 4); p += 4; } else { memcpy(p, "name-", 5); p += 5; }
+  p = put_int(p, i); *p = 0; return p - buf;
+}
 static void t6(char *ck) {
   if (!strcmp(g_variant, "sqltext")) {
+    /* Efficient C statement building: integers formatted by hand, doubles with Ryu (shortest round-trip form, as the
+     * other languages' runtimes do); printf would dominate the cost otherwise. */
     size_t cap = T6_BATCH * 160 + 64; char *sql = malloc(cap); char b[32], eb[72];
+    static const char head[] = "INSERT INTO t_bulk (id,a,b,c) VALUES ";
     for (int start = 1; start <= T6_ROWS; start += T6_BATCH) {
-      char *p = sql + sprintf(sql, "INSERT INTO t_bulk (id,a,b,c) VALUES ");
+      char *p = sql; memcpy(p, head, sizeof head - 1); p += sizeof head - 1;
       for (int i = start; i < start + T6_BATCH; i++) {
-        row_b(i, b);
-        mysql_real_escape_string(g_m, eb, b, strlen(b));
-        p += sprintf(p, "%s(%d,%d,'%s',%.17g)", i == start ? "" : ",", i, i * 3, eb, i * 0.5);
+        size_t bl = row_b_fast(i, b);
+        unsigned long el = mysql_real_escape_string(g_m, eb, b, bl);
+        if (i > start) *p++ = ',';
+        *p++ = '('; p = put_int(p, i); *p++ = ','; p = put_int(p, i * 3); *p++ = ','; *p++ = '\'';
+        memcpy(p, eb, el); p += el; *p++ = '\''; *p++ = ',';
+        p += d2s_buffered_n(i * 0.5, p); *p++ = ')';
       }
       if (mysql_real_query(g_m, sql, p - sql)) b_die("%s", mysql_error(g_m));
     }

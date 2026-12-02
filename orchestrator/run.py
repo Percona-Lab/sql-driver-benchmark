@@ -13,7 +13,7 @@ import argparse, json, os, re, subprocess, sys, tempfile, time
 ROOT = "/root/bench"
 SRC = os.environ.get("BENCH_SRC", f"{ROOT}/src")   # memory pass runs from a second checkout
 RESULTS = f"{ROOT}/results"
-CLIENT_CPU = "5"
+CLIENT_CPU = os.environ.get("BENCH_CLIENT_CPU", "5")   # main box: core 5 isolated; validation VM: 7
 CLIENT_MEM = "8G"   # per client process; the servers have 16 GB buffer pools on a 32 GB host
 
 SERVERS = {
@@ -143,6 +143,8 @@ def run_one(server, stack, test, variant, config, rep, pid, exp, args, min_warmu
     if jit and test != "T0":
         env["ADAPTIVE_WARMUP"] = "1"   # runner warms up until stable (SPEC section 6)
         warmup, iters = min_warmup or args.min_warmup, iters + 2
+    if args.iters:
+        iters = args.iters   # more measured iterations for short, noisy cells (median of more samples)
     if args.quick:
         warmup, iters = 0, 1
         env.pop("ADAPTIVE_WARMUP", None)
@@ -200,6 +202,7 @@ def run_one(server, stack, test, variant, config, rep, pid, exp, args, min_warmu
     want = expected_checksum(exp, test, variant)
     bad = [it["checksum"] for it in d["iters"] if want is not None and it["checksum"] != want]
     d.update(variant=variant, rep=rep, event_set=evset, perf=parse_perf(perfout) if evset else None, min_warmup=warmup,
+             stderr_bytes=len(p.stderr or ""),   # output during a run (warnings) costs CPU; flagged in validation
              elapsed_s=round(time.time() - t0, 2), checksum_ok=not bad, expected=want)
     json.dump(d, open(res, "w"))
     if evset:
@@ -248,6 +251,7 @@ def main():
     ap.add_argument("--tests", default="T0,T1,T2,T3,T4,T5,T6")
     ap.add_argument("--configs", default="default,tuned")
     ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--iters", type=int, default=None, help="measured iterations per process (default: per test)")
     ap.add_argument("--variants", default=".*")
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--quick", action="store_true", help="smoke test: 1 process, 1 iteration, no warm-up")
