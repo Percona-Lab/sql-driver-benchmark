@@ -26,6 +26,12 @@ static long long b_clock(clockid_t c) {
 }
 
 static long long b_srv_ticks(void) {
+  const char *cg = getenv("SRV_CPU_FILE");   /* PostgreSQL: the service cgroup's cpu.stat (one backend per connection) */
+  if (cg) {
+    FILE *f = fopen(cg, "r"); long long us = -1;
+    if (f) { if (fscanf(f, "usage_usec %lld", &us) != 1) us = -1; fclose(f); }
+    return us < 0 ? -1 : us / 10000;   /* same unit as /proc stat ticks (10 ms) */
+  }
   const char *pid = getenv("MYSQLD_PID");
   if (!pid) return -1;
   char path[64], buf[2048]; snprintf(path, sizeof path, "/proc/%s/stat", pid);

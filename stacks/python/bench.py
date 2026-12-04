@@ -13,6 +13,10 @@ def status_kb(key):
 
 
 def srv_ticks():
+    cg = os.environ.get("SRV_CPU_FILE")   # PostgreSQL: service cgroup (one backend process per connection)
+    if cg:
+        with open(cg) as f:
+            return int(f.readline().split()[1]) // 10000   # usec -> 10 ms ticks, as /proc stat
     pid = os.environ.get("MYSQLD_PID")
     if not pid:
         return -1

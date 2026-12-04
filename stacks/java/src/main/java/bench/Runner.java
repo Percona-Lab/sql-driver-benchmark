@@ -21,7 +21,7 @@ public class Runner {
     public static boolean floor = false;
     public static long ops;
     public static boolean adaptive = false, warmStable = true;
-    public static boolean mariadb;
+    public static boolean mariadb, pg;   // pg: PostgreSQL JDBC (pgjdbc), see SPEC-PG.md
 
     public static class NA extends RuntimeException { public NA(String m) { super(m); } }
 
@@ -47,6 +47,10 @@ public class Runner {
         return -1;
     }
     public static long srvTicks() {
+        String cg = System.getenv("SRV_CPU_FILE");   // PostgreSQL: service cgroup (one backend per connection)
+        if (cg != null) {
+            try { return Long.parseLong(Files.readAllLines(Path.of(cg)).get(0).split(" ")[1]) / 10000; } catch (IOException e) { return -1; }
+        }
         String pid = System.getenv("MYSQLD_PID");
         if (pid == null) return -1;
         try {
@@ -94,6 +98,7 @@ public class Runner {
 
     /** tls: off | on (no verification) | verify. Variant-specific options come from the test variant. */
     public static Connection connect(String tls, boolean sock) throws SQLException {
+        if (pg) return connectPg(tls, sock);
         Properties p = new Properties();
         p.setProperty("user", env("DB_USER", "bench")); p.setProperty("password", env("DB_PASS", "bench"));
         boolean serverPrep = variant.equals("prepared") || variant.startsWith("binary") || variant.endsWith("binary");
@@ -129,7 +134,28 @@ public class Runner {
         return c;
     }
 
+    /** pgjdbc. param: PreparedStatement with defaults (server-side prepare after prepareThreshold=5 executions);
+     *  prepared and binary variants: prepareThreshold=-1 (named statement and binary results from the first execution).
+     *  tuned: reWriteBatchedInserts=true (batches become multi-row INSERTs). */
+    public static Connection connectPg(String tls, boolean sock) throws SQLException {
+        if (sock) throw new NA("pgjdbc has no Unix socket support without a third-party socket factory");
+        Properties p = new Properties();
+        p.setProperty("user", env("DB_USER", "bench"));
+        if (!env("DB_USER", "").equals("bench_trust")) p.setProperty("password", env("DB_PASS", "bench"));
+        p.setProperty("sslmode", switch (tls) { case "off" -> "disable"; case "verify" -> "verify-full"; default -> "require"; });
+        if (tls.equals("verify")) p.setProperty("sslrootcert", env("DB_CA", ""));
+        if (tls.equals("direct")) p.setProperty("sslNegotiation", "direct");
+        boolean serverPrep = variant.equals("prepared") || variant.startsWith("binary") || variant.endsWith("binary");
+        if (serverPrep) p.setProperty("prepareThreshold", "-1");
+        if (config.equals("tuned")) p.setProperty("reWriteBatchedInserts", "true");
+        Connection c = drv.connect("jdbc:postgresql://" + env("DB_HOST", "127.0.0.1") + ":" + env("DB_PORT", "5432") + "/" + env("DB_NAME", "bench"), p);
+        c.setAutoCommit(true);
+        return c;
+    }
+
     public static String cipher(Connection c) throws SQLException {
+        if (pg) try (Statement s = c.createStatement(); ResultSet r = s.executeQuery(
+                "SELECT coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), 'none')")) { r.next(); return r.getString(1); }
         try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SHOW SESSION STATUS LIKE 'Ssl_cipher'")) {
             return r.next() && r.getString(2) != null && !r.getString(2).isEmpty() ? r.getString(2) : "none";
         }
@@ -138,9 +164,13 @@ public class Runner {
     // ------------------------------------------------------------ tests
     public static int[] ids;
 
+    public static String t1Tls() {
+        return variant.startsWith("tls-verify") ? "verify" : variant.equals("tls-direct") ? "direct" : variant.startsWith("tls") ? "on" : "off";
+    }
     public static String t1(Connection unused) throws SQLException {
-        String tls = variant.startsWith("tls-verify") ? "verify" : variant.startsWith("tls") ? "on" : "off";
+        String tls = t1Tls();
         int n = tls.equals("off") ? 10000 : 2000;
+        if (pg) n = tls.equals("off") && env("DB_USER", "").equals("bench_trust") ? 5000 : 2000;   // SCRAM costs ~2 ms
         boolean sock = variant.equals("socket");
         for (int i = 0; i < n; i++) connect(tls, sock).close();
         ops = n; return Integer.toString(n);
@@ -163,7 +193,8 @@ public class Runner {
     public static Statement stmtFor(Connection c, boolean streamed, boolean binary, String sql) throws SQLException {
         Statement st = binary ? c.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)
                               : c.createStatement(ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
-        if (streamed) st.setFetchSize(mariadb ? 1000 : Integer.MIN_VALUE); // Connector/J: MIN_VALUE = row streaming
+        if (streamed && pg) { c.setAutoCommit(false); st.setFetchSize(1000); }   // pgjdbc streams only inside a transaction
+        else if (streamed) st.setFetchSize(mariadb ? 1000 : Integer.MIN_VALUE); // Connector/J: MIN_VALUE = row streaming
         return st;
     }
     public static ResultSet exec(Statement st, String sql) throws SQLException {
@@ -175,6 +206,7 @@ public class Runner {
         try (Statement st = stmtFor(c, variant.contains("streamed"), variant.startsWith("binary"), sql); ResultSet r = exec(st, sql)) {
             while (r.next()) s += r.getInt(1);
         }
+        if (!c.getAutoCommit()) { c.commit(); c.setAutoCommit(true); }
         ops = 1000000; return Long.toString(s);
     }
 
@@ -191,6 +223,7 @@ public class Runner {
                     case Types.DECIMAL, Types.NUMERIC -> 3;
                     case Types.DOUBLE, Types.FLOAT, Types.REAL -> 4;
                     case Types.DATE -> 5;
+                    case Types.OTHER -> 2;   // pg varchar is VARCHAR; OTHER does not occur in these tables
                     case Types.BIT, Types.BOOLEAN -> 1;
                     default -> 6; // TIMESTAMP / DATETIME
                 };
@@ -229,7 +262,7 @@ public class Runner {
     }
     public static String[] t5parts() {
         String[] p = variant.split("-", 2);
-        if (p[1].endsWith("-parse")) throw new NA("Java has no standard-library JSON parser");
+        if (p[1].endsWith("-parse")) throw new NA("Java has no standard-library JSON parser");   // jsonb: getString = text
         return new String[]{"SELECT " + p[1] + " FROM t_blob WHERE size_class = '" + p[0] + "' ORDER BY id", p[1]};
     }
     public static long touch(String v) { long c = v.length(); for (int i = 0; i < v.length(); i += 64) c += v.charAt(i); return c; }
@@ -253,7 +286,9 @@ public class Runner {
     }
 
     public static String rowB(int i) { return (i % 10 == 0 ? "o'k-" : "name-") + i; }
-    public static String esc(String s) { return s.replace("\\", "\\\\").replace("'", "\\'"); } // JDBC exposes no escaping API
+    public static String esc(String s) {   // JDBC exposes no escaping API; PostgreSQL (standard_conforming_strings): double the quote
+        return pg ? s.replace("'", "''") : s.replace("\\", "\\\\").replace("'", "\\'");
+    }
 
     public static String t6(Connection c) throws SQLException {
         if (variant.equals("sqltext")) {
@@ -267,6 +302,17 @@ public class Runner {
                     }
                     st.executeUpdate(sb.toString());
                 }
+            }
+        } else if (variant.equals("copy")) {   // pgjdbc CopyManager, 1,000 rows per COPY (text format)
+            org.postgresql.copy.CopyManager cm = c.unwrap(org.postgresql.PGConnection.class).getCopyAPI();
+            StringBuilder sb = new StringBuilder(64 * 1024);
+            for (int start = 1; start <= 1000000; start += 1000) {
+                sb.setLength(0);
+                for (int i = start; i < start + 1000; i++)
+                    sb.append(i).append('\t').append(i * 3).append('\t').append(rowB(i)).append('\t').append(i * 0.5).append('\n');
+                org.postgresql.copy.CopyIn ci = cm.copyIn("COPY t_bulk (id,a,b,c) FROM STDIN");
+                byte[] b = sb.toString().getBytes(StandardCharsets.UTF_8);
+                ci.writeToCopy(b, 0, b.length); ci.endCopy();
             }
         } else if (variant.equals("multiparam")) {
             String sql = "INSERT INTO t_bulk (id,a,b,c) VALUES " + String.join(",", Collections.nCopies(1000, "(?,?,?,?)"));
@@ -338,11 +384,12 @@ public class Runner {
     }
 
     public static void run(long rssStart) throws Exception {
-        mariadb = driverName.equals("mariadb-j");
-        drv = mariadb ? new org.mariadb.jdbc.Driver() : new com.mysql.cj.jdbc.Driver();
-        lib = (mariadb ? "MariaDB Connector/J " : "MySQL Connector/J ") + drv.getMajorVersion() + "." + drv.getMinorVersion()
+        mariadb = driverName.equals("mariadb-j"); pg = driverName.equals("pgjdbc");
+        drv = pg ? new org.postgresql.Driver() : mariadb ? new org.mariadb.jdbc.Driver() : new com.mysql.cj.jdbc.Driver();
+        lib = (pg ? "PostgreSQL JDBC " : mariadb ? "MariaDB Connector/J " : "MySQL Connector/J ") + drv.getMajorVersion() + "." + drv.getMinorVersion()
             + " (" + drv.getClass().getPackage().getImplementationVersion() + ", Java " + Runtime.version() + ")";
-        String stack = mariadb ? "java-mariadb-j" : "java-connector-j";
+        String stack = pg ? "java-pgjdbc" : mariadb ? "java-mariadb-j" : "java-connector-j";
+        if (pg && config.equals("tuned") && !test.equals("T6")) throw new NA("pgjdbc tuned = reWriteBatchedInserts (bulk insert only)");
         String tlsMode = env("DB_TLS", "off");
         if (test.equals("T1") && variant.contains("resume")) throw new NA("JDBC drivers expose no TLS session resumption control");
         if (!mariadb && env("DB_USER", "").equals("bench_ed")) throw new NA("Connector/J has no ed25519 authentication");
@@ -361,8 +408,7 @@ public class Runner {
         }
         String tlsName;
         if (test.equals("T1")) {
-            String m = variant.startsWith("tls-verify") ? "verify" : variant.startsWith("tls") ? "on" : "off";
-            try (Connection c2 = connect(m, variant.equals("socket"))) { tlsName = cipher(c2); }
+            try (Connection c2 = connect(t1Tls(), variant.equals("socket"))) { tlsName = cipher(c2); }
         } else tlsName = null;
         Connection c = connect(tlsMode, false);
         if (tlsName == null) tlsName = cipher(c);

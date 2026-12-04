@@ -78,6 +78,15 @@ func statusKB(key string) int64 {
 }
 
 func srvTicks() int64 {
+	if cg := os.Getenv("SRV_CPU_FILE"); cg != "" { // PostgreSQL: service cgroup (one backend per connection)
+		b, err := os.ReadFile(cg)
+		if err != nil {
+			return -1
+		}
+		f := strings.Fields(string(b))
+		us, _ := strconv.ParseInt(f[1], 10, 64)
+		return us / 10000 // 10 ms ticks, as /proc stat
+	}
 	pid := os.Getenv("MYSQLD_PID")
 	if pid == "" {
 		return -1
@@ -131,6 +140,8 @@ func writeResult(out string, meta map[string]any, iters []IterRec) {
 		os.WriteFile(out, b, 0644)
 	}
 }
+
+func envRaw(k string) string { return os.Getenv(k) }
 
 func env(k, d string) string {
 	if v := os.Getenv(k); v != "" {

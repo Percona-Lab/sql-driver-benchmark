@@ -19,7 +19,12 @@ CLIENT_MEM = "8G"   # per client process; the servers have 16 GB buffer pools on
 SERVERS = {
     "ps":    {"port": "3306", "socket": "/var/run/mysqld/mysqld.sock"},
     "maria": {"port": "3307", "socket": "/run/mariadb/mariadb.sock"},
+    # PostgreSQL: DB_SOCKET is the socket directory (libpq convention); server CPU from the service cgroup, since
+    # every connection has its own backend process
+    "pg18":  {"port": "5432", "socket": "/var/run/postgresql", "kind": "pg", "unit": "postgresql@18-main"},
+    "pg19":  {"port": "5433", "socket": "/var/run/postgresql", "kind": "pg", "unit": "postgresql@19-main"},
 }
+CGROUP = "/sys/fs/cgroup/system.slice/system-postgresql.slice/{unit}.service/cpu.stat"
 
 # Variants per test. "+tls": run with DB_TLS=on. "@ed25519": run as bench_ed (maria only).
 VARIANTS = {
@@ -32,6 +37,17 @@ VARIANTS = {
           + ["100k-doc+tls", "10k-doc-parse"],
     "T6": ["sqltext", "multiparam", "batch"],
 }
+# PostgreSQL variants (SPEC-PG.md): no TLS session resumption (the server disables it); direct TLS negotiation
+# (PostgreSQL 17+, no SSLRequest round trip); "@trust": trust authentication, no SCRAM key derivation on the client;
+# T6 "copy": COPY FROM STDIN through the driver's copy API.
+VARIANTS_PG = dict(VARIANTS, T1=["tcp", "tls", "tls-verify", "tls-direct", "socket", "tcp@trust"],
+                   T6=["sqltext", "multiparam", "batch", "copy"])
+
+
+def variants(server, test):
+    return (VARIANTS_PG if SERVERS[server].get("kind") == "pg" else VARIANTS)[test]
+
+
 # measured iterations / warm-up per test (JIT runtimes get a longer warm-up from the stack entry)
 ITERS = {"T0": 1, "T1": 3, "T2": 3, "T3": 5, "T4": 5, "T5": 3, "T6": 3}
 
@@ -97,6 +113,34 @@ EVENTS = {
 }
 
 
+# ---------------------------------------------------------------- PostgreSQL (SPEC-PG.md)
+# A stack runs on PostgreSQL when it is in STACKS_PG; the same name in STACKS and STACKS_PG is the same library or
+# framework on each database (sqlx, the frameworks), which the MySQL-vs-PostgreSQL comparison pairs up.
+STACKS_PG = {"c-libpq": ("stacks/c", ["./run-libpq"], False),
+             "cpp-libpqxx": ("stacks/cpp", ["./run-libpqxx"], False),
+             "java-pgjdbc": ("stacks/java", ["./run", "--driver", "pgjdbc"], True),
+             "php-pgsql": ("stacks/php", ["php", "pg.php", "--driver", "pgsql"], False),
+             "php-pdo-pgsql": ("stacks/php", ["php", "pg.php", "--driver", "pdo"], False),
+             "rb-pg": ("stacks/ruby", ["./pgrun"], True),
+             "dotnet-npgsql": ("stacks/dotnet-pg", ["./run", "--driver", "npgsql"], True)}
+for _d in ("psycopg2", "psycopg", "psycopg-pure", "pg8000"):
+    STACKS_PG["py-" + _d] = ("stacks/python", ["venv/bin/python", "pg.py", "--driver", _d], False)
+for _d in ("pgx", "pgx-stdlib", "lib-pq"):
+    STACKS_PG["go-" + _d] = ("stacks/go", ["./runner", "--driver", _d], False)
+for _d in ("pg", "pg-native", "postgres"):
+    STACKS_PG["node-" + ("postgres-js" if _d == "postgres" else _d)] = ("stacks/node", ["/opt/node/bin/node", "pg.mjs", "--driver", _d], True)
+for _d in ("postgres", "sqlx"):
+    STACKS_PG["rust-" + _d] = ("stacks/rust-pg", ["./target/release/runner", "--driver", _d], False)
+
+
+def stack_def(stack, server):
+    return (STACKS_PG if SERVERS[server].get("kind") == "pg" else STACKS)[stack]
+
+
+def supports(stack, server):
+    return stack in (STACKS_PG if SERVERS[server].get("kind") == "pg" else STACKS)
+
+
 def expected_checksum(exp, test, variant):
     v = variant.split("+")[0].split("@")[0]
     if test == "T2": return str(exp["T2"])
@@ -126,7 +170,7 @@ def parse_perf(path):
 
 
 def run_one(server, stack, test, variant, config, rep, pid, exp, args, min_warmup=None):
-    cwd, argv, jit = STACKS[stack]
+    cwd, argv, jit = stack_def(stack, server)
     srv = SERVERS[server]
     base = variant.split("+")[0].split("@")[0]
     env = dict(os.environ, DB_HOST="127.0.0.1", DB_PORT=srv["port"], DB_SOCKET=srv["socket"], DB_USER="bench",
@@ -134,6 +178,11 @@ def run_one(server, stack, test, variant, config, rep, pid, exp, args, min_warmu
                DATA_DIR=f"{ROOT}/data", MYSQLD_PID=str(pid))
     if "+tls" in variant:
         env["DB_TLS"] = "on"
+    if srv.get("kind") == "pg":
+        env.update(DB_KIND="pg", SRV_CPU_FILE=CGROUP.format(unit=srv["unit"]))
+        env.pop("MYSQLD_PID")
+    if "@trust" in variant:
+        env.update(DB_USER="bench_trust", DB_PASS="")
     if "@ed25519" in variant:
         if server != "maria":
             return "n/a", "ed25519 auth is MariaDB-only"
@@ -240,7 +289,7 @@ def trending(server, stack, test, variant, config, rep, args):
 
 
 def server_pid(server):
-    unit = "mysql" if server == "ps" else "mariadb-bench"
+    unit = SERVERS[server].get("unit") or ("mysql" if server == "ps" else "mariadb-bench")
     return subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", unit], capture_output=True, text=True).stdout.strip()
 
 
@@ -273,8 +322,10 @@ def main():
         pid = subprocess.run(["/root/dbctl.sh", "start", server], capture_output=True, text=True, check=True).stdout.split()[-1]
         exp = json.load(open(f"{ROOT}/data/expected-{server}.json"))
         for stack in args.stacks.split(","):
+            if not supports(stack, server):
+                continue
             for test in args.tests.split(","):
-                for variant in VARIANTS[test]:
+                for variant in variants(server, test):
                     if not re.search(args.variants, variant):
                         continue
                     for config in args.configs.split(","):
@@ -291,7 +342,7 @@ def main():
                             # (first > 1.10 x median of the last three) stopped warming up on a plateau; rerun it with
                             # twice the minimum warm-up, up to the 40-iteration cap. See SPEC.md section 6.
                             mw, retries = args.min_warmup, 0
-                            while (status == "ok" and not args.profile and STACKS[stack][2] and test != "T0" and not args.quick
+                            while (status == "ok" and not args.profile and stack_def(stack, server)[2] and test != "T0" and not args.quick
                                    and str(rep) not in ("cA", "cB") and mw < 40 and trending(server, stack, test, variant, config, rep, args)):
                                 mw, retries = min(40, mw * 2 if mw >= 5 else 10), retries + 1
                                 status, msg = run_one(server, stack, test, variant, config, rep, pid, exp, args, min_warmup=mw)

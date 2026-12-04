@@ -105,6 +105,16 @@ func run(rssStart int64) error {
 		d = &Sqlx{SQLDriver: SQLDriver{tuned: fConfig == "tuned"}}
 	case "gorm":
 		d = &Gorm{SQLDriver: SQLDriver{tuned: fConfig == "tuned"}}
+	case "pgx":
+		if fConfig != "default" {
+			return na("pgx options are covered by the explicit variants (query exec modes)")
+		}
+		d = &PGX{}
+	case "pgx-stdlib", "lib-pq":
+		if fConfig != "default" && fDriver != "lib-pq" {
+			return na("pgx options are covered by the explicit variants (query exec modes)")
+		}
+		d = &PGSQL{name: fDriver, tuned: fConfig == "tuned"}
 	case "go-mysql":
 		if fConfig != "default" {
 			return na("go-mysql has no driver options to tune")
@@ -134,6 +144,9 @@ func run(rssStart int64) error {
 	}
 	if fTest == "T1" {
 		mode, _ := t1Mode()
+		if envRaw("DB_KIND") == "pg" {
+			mode = pgT1Mode()
+		}
 		closeFn, err := d.Connect(mode, fVariant == "socket")
 		if err != nil {
 			return err
@@ -178,6 +191,13 @@ func run(rssStart int64) error {
 			n := 2000
 			if mode == "off" {
 				n = 10000
+			}
+			if envRaw("DB_KIND") == "pg" { // SCRAM costs ~2 ms per connect
+				mode = pgT1Mode()
+				n = 2000
+				if mode == "off" && env("DB_USER", "") == "bench_trust" {
+					n = 5000
+				}
 			}
 			if resume && strings.HasPrefix(fVariant, "tls") {
 				_ = resume // session cache is set in tlsConfig via the variant name

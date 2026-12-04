@@ -15,6 +15,9 @@ def env(k, d = nil) = (v = ENV[k]) && !v.empty? ? v : d
 # ------------------------------------------------------------------ harness
 def status_kb(key) = File.foreach("/proc/self/status").find { |l| l.start_with?(key) }&.split&.[](1).to_i
 def srv_ticks
+  if (cg = ENV["SRV_CPU_FILE"])   # PostgreSQL: service cgroup (one backend per connection)
+    return File.foreach(cg).first.split[1].to_i / 10000
+  end
   pid = ENV["MYSQLD_PID"] or return -1
   s = File.read("/proc/#{pid}/stat"); f = s[(s.rindex(")") + 2)..].split
   f[11].to_i + f[12].to_i

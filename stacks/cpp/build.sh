@@ -23,3 +23,15 @@ $CXX -DMYCPP_VERSION="\"$MYCPP\"" -I/opt/oracle/usr/include -I/opt/oracle/usr/in
 $CXX -DMARIADB_CPP -DMACPP_VERSION="\"$MACPP\"" -I/opt/mariadb-connector-cpp/include/mariadb runner.cpp -o run-mariadb \
   -L$MLIB -Wl,-rpath,$MLIB -lmariadbcpp
 ls -la run-*
+# PostgreSQL: libpqxx 8.0.2 built from source, linked statically (Ubuntu's libpqxx 7.10.0 package double-frees a
+# static string at process exit); on the system libpq 19
+PQXX=8.0.2
+if [ ! -f /opt/libpqxx/lib/libpqxx.a ]; then
+  cd /usr/local/src && rm -rf libpqxx && git clone -q --depth 1 -b $PQXX https://github.com/jtv/libpqxx && cd libpqxx
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/opt/libpqxx -DBUILD_SHARED_LIBS=OFF -DBUILD_TEST=OFF \
+    -DBUILD_DOC=OFF -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_FLAGS="-fno-omit-frame-pointer" >/dev/null
+  cmake --build build -j5 >/dev/null && cmake --install build >/dev/null
+fi
+cd "$HERE"
+g++ -std=c++20 -O2 -g -fno-omit-frame-pointer -Wall -Wno-unused-function -I/opt/libpqxx/include -I$(pg_config --includedir) pqxx.cpp \
+  -o run-libpqxx /opt/libpqxx/lib/libpqxx.a -lpq

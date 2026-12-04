@@ -29,6 +29,8 @@ static partial class P
     }
     static long SrvTicks()
     {
+        var cg = Env("SRV_CPU_FILE");   // PostgreSQL: service cgroup (one backend per connection)
+        if (cg != "") { try { return long.Parse(File.ReadLines(cg).First().Split(' ')[1]) / 10000; } catch { return -1; } }
         var pid = Env("MYSQLD_PID"); if (pid == "") return -1;
         try { var s = File.ReadAllText($"/proc/{pid}/stat"); var f = s[(s.LastIndexOf(')') + 2)..].Split(' '); return long.Parse(f[11]) + long.Parse(f[12]); }
         catch { return -1; }
@@ -54,6 +56,29 @@ static partial class P
     }
 
     // ------------------------------------------------------------ provider
+#if PG
+    // PostgreSQL build (stacks/dotnet-pg, SPEC-PG.md): Npgsql. Npgsql reads every result in binary format (T3/T4 text:
+    // n/a), prepares only on request (prepared variant; tuned: automatic preparation, Max Auto Prepare=20), sends a
+    // DbBatch in one round trip (T6 batch) and has a binary COPY API (T6 copy). No escaping function (sqltext escapes
+    // in the application).
+    static bool connector => false;
+    static DbProviderFactory Factory => Npgsql.NpgsqlFactory.Instance;
+    static string Lib => $"Npgsql {typeof(Npgsql.NpgsqlConnection).Assembly.GetName().Version} (.NET {Environment.Version})";
+    static DbConnection Connect(string tls = "off", bool sock = false)
+    {
+        var cs = new StringBuilder();
+        cs.Append($"Host={(sock ? Env("DB_SOCKET", "/var/run/postgresql") : Env("DB_HOST", "127.0.0.1"))};Port={Env("DB_PORT", "5432")};");
+        cs.Append($"Username={Env("DB_USER", "bench")};Database={Env("DB_NAME", "bench")};Pooling=false;");
+        if (Environment.GetEnvironmentVariable("DB_PASS") is { Length: > 0 } pw) cs.Append($"Password={pw};");
+        cs.Append(tls switch { "off" => "SSL Mode=Disable;", "on" => "SSL Mode=Require;", "direct" => "SSL Mode=Require;SSL Negotiation=Direct;",
+                               _ => $"SSL Mode=VerifyFull;Root Certificate={Env("DB_CA")};" });
+        if (config == "tuned") cs.Append("Max Auto Prepare=20;");
+        var c = Factory.CreateConnection()!; c.ConnectionString = cs.ToString(); c.Open(); return c;
+    }
+    static string Cipher(DbConnection c) =>
+        (string)Cmd(c, "SELECT coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), 'none')").ExecuteScalar()!;
+    static string Esc(string s) => s.Replace("'", "''");   // standard_conforming_strings: double the quote
+#else
     static bool connector => driver == "mysqlconnector";
     static DbProviderFactory Factory => connector ? MySqlConnector.MySqlConnectorFactory.Instance : MySql.Data.MySqlClient.MySqlClientFactory.Instance;
     static string Lib => connector
@@ -71,17 +96,24 @@ static partial class P
         cs.Append(tls switch { "off" => connector ? "SslMode=None;" : "SslMode=Disabled;", "on" => "SslMode=Required;", _ => $"SslMode=VerifyFull;SslCa={Env("DB_CA")};" });
         var c = Factory.CreateConnection()!; c.ConnectionString = cs.ToString(); c.Open(); return c;
     }
-    static DbCommand Cmd(DbConnection c, string sql) { var cmd = c.CreateCommand(); cmd.CommandText = sql; return cmd; }
     static string Cipher(DbConnection c)
     {
         using var r = Cmd(c, "SHOW SESSION STATUS LIKE 'Ssl_cipher'").ExecuteReader();
         return r.Read() && !r.IsDBNull(1) && r.GetString(1) != "" ? r.GetString(1) : "none";
     }
+    static string Esc(string s) => connector ? MySqlConnector.MySqlHelper.EscapeString(s) : MySql.Data.MySqlClient.MySqlHelper.EscapeString(s);
+#endif
+    static DbCommand Cmd(DbConnection c, string sql) { var cmd = c.CreateCommand(); cmd.CommandText = sql; return cmd; }
 
     // ------------------------------------------------------------ tests
     static int[] ids = Array.Empty<int>();
-    static string T1Mode => variant.StartsWith("tls-verify") ? "verify" : variant.StartsWith("tls") ? "on" : "off";
-    static object T1(DbConnection _) { int n = T1Mode == "off" ? 10000 : 2000; for (int i = 0; i < n; i++) using (Connect(T1Mode, variant == "socket")) { } ops = n; return n; }
+    static string T1Mode => variant.StartsWith("tls-verify") ? "verify" : variant == "tls-direct" ? "direct" : variant.StartsWith("tls") ? "on" : "off";
+#if PG
+    static object T1(DbConnection _) { int n = T1Mode == "off" && Env("DB_USER") == "bench_trust" ? 5000 : 2000;   // SCRAM: ~2 ms per connect
+#else
+    static object T1(DbConnection _) { int n = T1Mode == "off" ? 10000 : 2000;
+#endif
+        for (int i = 0; i < n; i++) using (Connect(T1Mode, variant == "socket")) { } ops = n; return n; }
 
     static object T2(DbConnection c)
     {
@@ -96,7 +128,15 @@ static partial class P
         }
         ops = ids.Length; return s;
     }
+#if PG
+    static DbDataReader Reader(DbConnection c, string sql, bool binary)
+    {
+        if (!binary) throw new NA("Npgsql reads results in binary format only");
+        return Cmd(c, sql).ExecuteReader();
+    }
+#else
     static DbDataReader Reader(DbConnection c, string sql, bool binary) { var cmd = Cmd(c, sql); if (binary) cmd.Prepare(); return cmd.ExecuteReader(); }
+#endif
     static object T3(DbConnection c)
     {
         if (variant.EndsWith("buffered")) throw new NA("ADO.NET data readers always stream; no buffered result API");
@@ -158,9 +198,21 @@ static partial class P
         ops = bytes / 1024; return ck;
     }
     static string RowB(int i) => (i % 10 == 0 ? "o'k-" : "name-") + i;
-    static string Esc(string s) => connector ? MySqlConnector.MySqlHelper.EscapeString(s) : MySql.Data.MySqlClient.MySqlHelper.EscapeString(s);
     static object T6(DbConnection c)
     {
+#if PG
+        if (variant == "copy")   // Npgsql's COPY API: binary import, 1,000 rows per COPY
+        {
+            var pc = (Npgsql.NpgsqlConnection)c;
+            for (int st = 1; st <= 1_000_000; st += 1000)
+            {
+                using var w = pc.BeginBinaryImport("COPY t_bulk (id,a,b,c) FROM STDIN (FORMAT BINARY)");
+                for (int i = st; i < st + 1000; i++) { w.StartRow(); w.Write(i); w.Write(i * 3); w.Write(RowB(i)); w.Write(i * 0.5); }
+                w.Complete();
+            }
+            ops = 1000; return "";
+        }
+#endif
         if (variant == "sqltext")
         {
             var sb = new StringBuilder(64 * 1024); using var cmd = c.CreateCommand();
@@ -230,17 +282,30 @@ static partial class P
                 case "--config": config = a[++i]; break; case "--server": server = a[++i]; break; case "--out": outPath = a[++i]; break;
                 case "--warmup": warmup = int.Parse(a[++i]); break; case "--fw": fwName = a[++i]; break; case "--iters": iters = int.Parse(a[++i]); break; case "--floor": floor = true; break;
             }
+#if PG
+        if (fwName != null) { Console.Error.WriteLine("frameworks: not built yet"); return 1; }
+#else
         if (fwName != null) return RunFw(fwName, rssStart);   // Phase 3 frameworks (Fw.cs)
+#endif
         try { Run(rssStart); return 0; }
         catch (NA e) { Console.Error.WriteLine("n/a: " + e.Message); return 3; }
         catch (Exception e) { var m = e.GetType().Name + ": " + e.Message.Split('\n')[0]; for (var x = e.InnerException; x != null; x = x.InnerException) m += " <- " + x.GetType().Name + ": " + x.Message.Split('\n')[0]; Console.Error.WriteLine(m); return 1; }
     }
     static void Run(long rssStart)
     {
+#if PG
+        if (config != "default" && !(test == "T2" || test == "T6")) throw new NA("Npgsql tuned = automatic preparation (repeated statements: T2, T6)");
+#else
         if (config != "default") throw new NA(".NET driver options are covered by the explicit variants (prepared, batch)");
+#endif
         if (test == "T1" && variant.Contains("resume")) throw new NA(".NET drivers expose no TLS session resumption control");
+#if PG
+        var stackName = "dotnet-npgsql";
+#else
         if (connector) MySqlConnector.Authentication.Ed25519.Ed25519AuthenticationPlugin.Install();
-        var meta = new Dictionary<string, object> { ["stack"] = connector ? "dotnet-mysqlconnector" : "dotnet-mysql-data", ["lib"] = Lib,
+        var stackName = connector ? "dotnet-mysqlconnector" : "dotnet-mysql-data";
+#endif
+        var meta = new Dictionary<string, object> { ["stack"] = stackName, ["lib"] = Lib,
             ["test"] = test, ["variant"] = variant, ["config"] = config, ["server"] = server };
         var recs = new List<Dictionary<string, object>>();
         void Write() { meta["iters"] = recs; var s = JsonSerializer.Serialize(meta); if (outPath != null) File.WriteAllText(outPath, s); else Console.WriteLine(s); }
