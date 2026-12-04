@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Phase 3 runner: Python frameworks on top of mysqlclient (the driver measured in Phase 1 as py-mysqlclient).
+"""Phase 3 runner: Python frameworks on top of mysqlclient (the driver measured in Phase 1 as py-mysqlclient), and on
+PostgreSQL (DB_KIND=pg, SPEC-PG.md) on psycopg 3 (py-psycopg): SQLAlchemy's postgresql+psycopg dialect, Django's
+postgresql backend (psycopg 3 when installed). jsonb is read as text, as in the driver runner (SQLAlchemy: psycopg's
+text loader registered on connect; Django registers it itself).
 
   sqlalchemy-core  SQLAlchemy 2 Core: Table metadata + select()/insert() constructs on a Connection (NullPool)
   sqlalchemy-orm   SQLAlchemy 2 ORM: mapped classes, Session, entity objects
@@ -29,11 +32,19 @@ A = ap.parse_args()
 V, TUNED = A.variant, A.config == "tuned"
 ops = 0
 
+PG = E("DB_KIND") == "pg"
+DRV = "psycopg" if PG else "mysqlclient"
+CIPHER_SQL = ("SELECT 'Ssl_cipher', coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), '')" if PG
+              else "SHOW SESSION STATUS LIKE 'Ssl_cipher'")
 TYPES10 = ["int", "bigint", "decimal", "double", "varchar32", "datetime", "date", "tinyint", "varchar255n", "intn"]
 
 
 def tls_args(tls):
-    """mysqlclient connect arguments for a TLS mode (same as the driver runner)."""
+    """driver connect arguments for a TLS mode (same as the driver runners)."""
+    if PG:
+        kw = {"sslmode": {"off": "disable", "on": "require", "verify": "verify-full"}[tls]}
+        if tls == "verify": kw["sslrootcert"] = E("DB_CA")
+        return kw
     kw = {"ssl_mode": {"off": "DISABLED", "on": "REQUIRED", "verify": "VERIFY_IDENTITY"}[tls]}
     if tls == "verify":
         kw["ssl"] = {"ca": E("DB_CA")}
@@ -79,7 +90,7 @@ class SA:
         from sqlalchemy.pool import NullPool
         self.sa, self.orm = sa, orm
         self.name = "py-sqlalchemy-orm" if orm else "py-sqlalchemy-core"
-        self.lib = f"SQLAlchemy {sa.__version__} on mysqlclient"
+        self.lib = f"SQLAlchemy {sa.__version__} on {DRV}"
         self.NullPool = NullPool
         md = sa.MetaData()
         I, BI, D, F, S, DT, DA, TI = (sa.Integer, sa.BigInteger, sa.Numeric(15, 2), sa.Float, sa.String, sa.DateTime, sa.Date, sa.SmallInteger)
@@ -108,10 +119,19 @@ class SA:
     def engine(self, tls="off", sock=False):
         key = (tls, sock)
         if key not in self.engines:
+            ca = tls_args(tls)
+            if PG:
+                url = self.sa.URL.create("postgresql+psycopg", username=E("DB_USER", "bench"), password=E("DB_PASS") or None,
+                                         host=E("DB_SOCKET") if sock else E("DB_HOST", "127.0.0.1"), port=int(E("DB_PORT", "5432")),
+                                         database=E("DB_NAME", "bench"))
+                eng = self.sa.create_engine(url, poolclass=self.NullPool, connect_args=ca)
+                from psycopg.types.string import TextLoader
+                self.sa.event.listen(eng, "connect", lambda dbapi_conn, rec: dbapi_conn.adapters.register_loader("jsonb", TextLoader))
+                self.engines[key] = eng
+                return eng
             host = "localhost" if sock else E("DB_HOST", "127.0.0.1")
             url = self.sa.URL.create("mysql+mysqldb", username=E("DB_USER", "bench"), password=E("DB_PASS", "bench"),
                                      host=host, port=None if sock else int(E("DB_PORT", "3306")), database=E("DB_NAME", "bench"))
-            ca = tls_args(tls)
             if sock: ca["unix_socket"] = E("DB_SOCKET")
             self.engines[key] = self.sa.create_engine(url, poolclass=self.NullPool, connect_args=ca)
         return self.engines[key]
@@ -128,7 +148,7 @@ class SA:
         self.conn.close()
 
     def cipher(self):
-        r = self.conn.exec_driver_sql("SHOW SESSION STATUS LIKE 'Ssl_cipher'").first()
+        r = self.conn.exec_driver_sql(CIPHER_SQL).first()
         return r[1] if r and r[1] else "none"
 
     def raw(self, sql):
@@ -223,7 +243,7 @@ class SA:
                 elif variant == "multiparam":  # one multi-row INSERT ... VALUES construct
                     self.conn.execute(sa.insert(self.t_bulk).values(recs))
                 else:
-                    raise bench.NA("SQLAlchemy Core builds SQL itself; app-built SQL text is the driver test")
+                    raise bench.NA("SQLAlchemy Core builds SQL itself; app-built SQL text and COPY are driver tests")
                 self.conn.commit()
 
 
@@ -234,7 +254,7 @@ class DJ:
     def __init__(self):
         import django
         from django.conf import settings
-        self.lib = f"Django {django.get_version()} on mysqlclient"
+        self.lib = f"Django {django.get_version()} on {DRV}"
         self.dj = django
         self.settings = settings
         self.models = None
@@ -243,8 +263,9 @@ class DJ:
         if self.models is None:
             opts = tls_args(tls)
             self.settings.configure(
-                DATABASES={"default": {"ENGINE": "django.db.backends.mysql", "NAME": E("DB_NAME", "bench"), "USER": E("DB_USER", "bench"),
-                                       "PASSWORD": E("DB_PASS", "bench"), "HOST": E("DB_HOST", "127.0.0.1"), "PORT": E("DB_PORT", "3306"),
+                DATABASES={"default": {"ENGINE": "django.db.backends.postgresql" if PG else "django.db.backends.mysql", "NAME": E("DB_NAME", "bench"),
+                                       "USER": E("DB_USER", "bench"), "PASSWORD": E("DB_PASS", "bench"), "HOST": E("DB_HOST", "127.0.0.1"),
+                                       "PORT": E("DB_PORT", "5432" if PG else "3306"),
                                        "CONN_MAX_AGE": 0, "OPTIONS": opts}},
                 INSTALLED_APPS=[], USE_TZ=False, DEFAULT_AUTO_FIELD="django.db.models.AutoField")
             self.dj.setup()
@@ -283,7 +304,7 @@ class DJ:
 
     def cipher(self):
         with self.c.cursor() as cur:
-            cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'"); r = cur.fetchone()
+            cur.execute(CIPHER_SQL); r = cur.fetchone()
         return r[1] if r and r[1] else "none"
 
     def raw(self, sql):
@@ -293,7 +314,8 @@ class DJ:
             except Exception: return None
 
     def t1(self, tls, sock, n):
-        from django.db.backends.mysql.base import DatabaseWrapper
+        if PG: from django.db.backends.postgresql.base import DatabaseWrapper
+        else: from django.db.backends.mysql.base import DatabaseWrapper
         cfg = dict(self.c.settings_dict)
         cfg["OPTIONS"] = dict(tls_args(tls))
         if sock:
@@ -337,6 +359,7 @@ class DJ:
     def t6(self, variant):
         if variant != "batch":
             raise bench.NA("Django inserts use bulk_create (the batch variant)")
+        # (PostgreSQL: bulk_create sends one multi-row INSERT per batch through psycopg)
         from django.db import transaction
         for st in range(1, 1000001, 1000):
             objs = [self.TBulk(id=i, a=i * 3, b=rowb(i), c=i * 0.5) for i in range(st, st + 1000)]
@@ -353,7 +376,7 @@ def main():
     D = FW[A.fw]()
     meta = dict(stack=D.name, lib=D.lib, test=A.test, variant=V, config=A.config, server=A.server, python=sys.version.split()[0])
     tls = E("DB_TLS", "off")
-    if A.test == "T1" and ("resume" in V or "@" in V):
+    if A.test == "T1" and ("resume" in V or "@" in V or V == "tls-direct" or E("DB_USER") == "bench_trust"):
         raise bench.NA("frameworks are measured on tcp, socket, tls and tls-verify")
     if A.test == "T0":
         bench.perf_open(); it = bench.Iter(); it.begin()
@@ -371,15 +394,13 @@ def main():
             raise bench.NA("frameworks bind parameters themselves (variant: param)")
         with open(os.path.join(E("DATA_DIR", "/root/bench/data"), "ids_200k.txt")) as f:
             ids = [int(x) for x in f]
-    if A.test == "T3" and V.startswith("binary"):
-        raise bench.NA("mysqlclient has no server-side prepared statements")
-    if A.test == "T4" and V.endswith("binary"):
-        raise bench.NA("mysqlclient has no server-side prepared statements")
+    if A.test == "T3" and V.startswith("binary") or A.test == "T4" and V.endswith("binary"):
+        raise bench.NA("psycopg's binary results are not used by the frameworks (text format)" if PG else "mysqlclient has no server-side prepared statements")
 
     def step():
         global ops
         if A.test == "T1":
-            n = 2000 if t1tls != "off" else 3000
+            n = 2000 if t1tls != "off" or PG else 3000   # PostgreSQL: SCRAM costs ~2 ms per connect
             D.t1(t1tls, V == "socket", n); ops = n; return n
         if A.test == "T2":
             ops = len(ids); return D.t2(ids)

@@ -35,3 +35,42 @@ stored document because of added spaces), `LONGBLOB`→`bytea`. Tables are vacuu
 
 The touch rules, checksums, iteration counts, warm-up rules and the `default`/`tuned` split (driver and framework
 options only) are those of the MySQL benchmark.
+
+## 4. Drivers
+
+| Language | Drivers (stack) |
+|---|---|
+| C / C++ | libpq 19 (`c-libpq`), libpqxx 8.0 (`cpp-libpqxx`, built from source: Ubuntu's 7.10.0 package double-frees at exit) |
+| Python | psycopg2 2.9 (`py-psycopg2`), psycopg 3.3 C implementation (`py-psycopg`) and pure Python (`py-psycopg-pure`, same libpq), pg8000 1.31 (`py-pg8000`) |
+| Go | pgx v5 native API (`go-pgx`) and through `database/sql` (`go-pgx-stdlib`), lib/pq (`go-lib-pq`) |
+| Java | pgjdbc 42.7 (`java-pgjdbc`) |
+| Node.js | node-postgres (`node-pg`), node-postgres with its libpq binding (`node-pg-native`), postgres.js (`node-postgres-js`) |
+| PHP | pgsql extension (`php-pgsql`), PDO_pgsql (`php-pdo-pgsql`), both on libpq |
+| Ruby | pg gem 1.7, built from source against libpq 19 (`rb-pg`; the precompiled gem bundles its own libpq 18) |
+| .NET | Npgsql 10.0.4 (`dotnet-npgsql`; 10.x is the newest whose EF Core provider runs on .NET 10 LTS) |
+| Rust | postgres crate 0.19 (`rust-postgres`), sqlx 0.9 PostgreSQL driver (`rust-sqlx`, same library as on MySQL) |
+| Tier 3 | asyncpg (`py-asyncpg`), psycopg async (`py-psycopg-async`), tokio-postgres (`rust-tokio-postgres`), r2dbc-postgresql (`java-r2dbc-postgresql`), DBD::Pg (`perl-dbd-pg`), psqlODBC (`odbc-psqlodbc`) |
+
+Driver-specific choices are listed at the top of each runner (stacks/*/pg.*): which call each variant uses, what is
+n/a and why. jsonb: drivers that parse jsonb into objects by default are given their text decoder for T5 (the touch
+rule reads the text); the `-parse` variant then parses with the language's JSON library, as on MySQL.
+
+## 5. Frameworks
+
+The same 22 frameworks and the same code paths as on MySQL, each on a PostgreSQL driver measured above, which is its
+driver for the framework-tax comparison:
+
+| Framework | PostgreSQL driver underneath |
+|---|---|
+| SQLAlchemy Core/ORM, Django ORM | psycopg 3 (`postgresql+psycopg`; Django's backend uses psycopg 3 when installed) |
+| Hibernate, jOOQ, JdbcTemplate | pgjdbc |
+| sqlx (Go), GORM | pgx through `database/sql` (what gorm.io/driver/postgres uses) |
+| Knex, Sequelize, TypeORM, Drizzle, Prisma | node-postgres (Prisma through `@prisma/adapter-pg`) |
+| Doctrine DBAL/ORM, Eloquent | PDO_pgsql |
+| ActiveRecord, Sequel | pg gem |
+| Dapper, EF Core | Npgsql (EF Core 10 with Npgsql.EntityFrameworkCore.PostgreSQL 10) |
+| Diesel, SeaORM | libpq (Diesel's postgres backend), sqlx PostgreSQL driver |
+
+Streaming reads that MySQL drivers do with a single option need a transaction and a fetch size with pgjdbc (the Java
+frameworks' streamed reads run in a transaction) and a cursor in Sequel (`use_cursor`; `stream` needs sequel_pg).
+COPY is a driver API: frameworks are measured on their bulk-insert path (T6 batch) as on MySQL.

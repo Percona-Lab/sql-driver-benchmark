@@ -5,6 +5,8 @@
 //! buffered: text-streamed n/a). T2 literal/param = query_one with an unnamed statement (Parse/Describe, then
 //! Bind/Execute), prepared = prepare once. T3 streamed = query_raw (RowIter). T5 doc reads the raw jsonb value (version
 //! byte + text) through a pass-through FromSql type. T6 batch: no batch API (n/a); copy = copy_in.
+//! tokio-postgres (Tier 3): the same calls, async on a tokio current-thread runtime; T6 batch = pipelining (1,000
+//! concurrent executes of a prepared INSERT, then wait for all); copy = copy_in sink.
 //! sqlx: text = raw_sql (simple protocol), binary = query (prepared, cached); T5 reads with query (binary);
 //! T6 copy = copy_in_raw; no batch API.
 use std::{env, fs, fmt::Write as _, io::Write as _};
@@ -71,7 +73,7 @@ mod sync_drv {
         if tls == "direct" { c.ssl_negotiation(postgres::config::SslNegotiation::Direct); }
         c
     }
-    fn tls_connector(tls: &str) -> R<MakeTlsConnector> {
+    pub fn tls_connector(tls: &str) -> R<MakeTlsConnector> {
         let mut b = SslConnector::builder(SslMethod::tls())?;
         if tls == "verify" { b.set_ca_file(e("DB_CA", ""))?; } else { b.set_verify(SslVerifyMode::NONE); }
         if tls == "direct" { b.set_alpn_protos(b"\x0apostgresql")?; }   // direct TLS requires the "postgresql" ALPN protocol
@@ -190,6 +192,130 @@ mod sync_drv {
                         }
                     }
                     _ => return na("the postgres crate has no batch API (its async core pipelines concurrent queries: see tokio-postgres)"),
+                }
+                *ops = 1000; Ok(String::new())
+            }
+        }
+    }
+}
+
+
+// ======================================================================== tokio-postgres (async; Tier 3)
+mod async_drv {
+    use super::*;
+    use futures_util::{future::try_join_all, StreamExt, pin_mut};
+    use tokio_postgres::{types::{ToSql, Type}, Client, NoTls, SimpleQueryMessage};
+    use super::sync_drv::Raw;
+    pub struct Conn { pub c: Client }
+    fn cfg(tls: &str, sock: bool) -> tokio_postgres::Config {
+        let mut c = tokio_postgres::Config::new();
+        c.user(&e("DB_USER", "bench")).dbname(&e("DB_NAME", "bench")).port(e("DB_PORT", "5432").parse().unwrap());
+        if let Ok(p) = env::var("DB_PASS") { if !p.is_empty() { c.password(p); } }
+        if sock { c.host_path(e("DB_SOCKET", "/var/run/postgresql")); }
+        else if tls == "verify" { c.host("localhost").hostaddr("127.0.0.1".parse().unwrap()); }
+        else { c.host(&e("DB_HOST", "127.0.0.1")); }
+        c.ssl_mode(if tls == "off" { tokio_postgres::config::SslMode::Disable } else { tokio_postgres::config::SslMode::Require });
+        if tls == "direct" { c.ssl_negotiation(tokio_postgres::config::SslNegotiation::Direct); }
+        c
+    }
+    async fn open(config: &tokio_postgres::Config, tls: &str) -> R<Client> {
+        if tls == "off" { let (c, conn) = config.connect(NoTls).await?; tokio::spawn(conn); Ok(c) }
+        else { let (c, conn) = config.connect(sync_drv::tls_connector(tls)?).await?; tokio::spawn(conn); Ok(c) }
+    }
+    pub async fn connect(tls: &str, sock: bool) -> R<Conn> { Ok(Conn { c: open(&cfg(tls, sock), tls).await? }) }
+    pub async fn cipher(c: &mut Conn) -> String { c.c.query_one(CIPHER_SQL, &[]).await.map(|r| r.get::<_, String>(0)).unwrap_or("none".into()) }
+    pub async fn exec(c: &mut Conn, sql: &str) -> R<()> { Ok(c.c.batch_execute(sql).await?) }
+    pub async fn verify6(c: &mut Conn) -> R<String> {
+        let r = c.c.query_one("SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk", &[]).await?;
+        Ok(format!("{}:{}:{}", r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, i64>(2)))
+    }
+    pub async fn step(a: &Args, cn: &mut Conn, ids: &[i32], ops: &mut i64) -> R<String> {
+        let v = a.variant.as_str(); let c = &cn.c;
+        match a.test.as_str() {
+            "T1" => { let n = t1_n(v); let config = cfg(t1_mode(v), v == "socket"); for _ in 0..n { drop(open(&config, t1_mode(v)).await?); } *ops = n; Ok(n.to_string()) }
+            "T2" => {
+                let mut s = 0i64;
+                match v {
+                    "literal" => for id in ids { s += c.query_one(&format!("SELECT v FROM t_int WHERE id = {id}"), &[]).await?.get::<_, i32>(0) as i64; },
+                    "param" => for id in ids { s += c.query_one("SELECT v FROM t_int WHERE id = $1", &[id]).await?.get::<_, i32>(0) as i64; },
+                    _ => { let st = c.prepare("SELECT v FROM t_int WHERE id = $1").await?; for id in ids { s += c.query_one(&st, &[id]).await?.get::<_, i32>(0) as i64; } }
+                }
+                *ops = ids.len() as i64; Ok(s.to_string())
+            }
+            "T3" => {
+                let mut s = 0i64; let sql = "SELECT v FROM t_int";
+                match v {
+                    "text-buffered" => for m in c.simple_query(sql).await? { if let SimpleQueryMessage::Row(r) = m { s += r.get(0).unwrap().parse::<i64>()?; } },
+                    "text-streamed" => return na("simple_query returns the whole result; streaming (query_raw) uses binary results"),
+                    "binary-buffered" => for r in c.query(sql, &[]).await? { s += r.get::<_, i32>(0) as i64 },
+                    _ => { let st = c.query_raw(sql, std::iter::empty::<i32>()).await?; pin_mut!(st); while let Some(r) = st.next().await { s += r?.get::<_, i32>(0) as i64 } }
+                }
+                *ops = 1_000_000; Ok(s.to_string())
+            }
+            "T4" => {
+                if v.ends_with("text") { return na("text results through simple_query: see the postgres crate (same code)"); }
+                let sql = if v.starts_with("int") { "SELECT * FROM t_wide_int" } else { "SELECT * FROM t_wide_mix" };
+                let (mut nn, mut isum, mut slen, mut n) = (0i64, 0i64, 0i64, 0i64);
+                for r in c.query(sql, &[]).await? {
+                    n += 1;
+                    for i in 1..r.len() {
+                        match *r.columns()[i].type_() {
+                            Type::INT2 => if let Some(x) = r.get::<_, Option<i16>>(i) { nn += 1; isum += x as i64 },
+                            Type::INT4 => if let Some(x) = r.get::<_, Option<i32>>(i) { nn += 1; isum += x as i64 },
+                            Type::INT8 => if let Some(x) = r.get::<_, Option<i64>>(i) { nn += 1; isum += x },
+                            Type::VARCHAR | Type::TEXT => if let Some(x) = r.get::<_, Option<&str>>(i) { nn += 1; slen += x.len() as i64 },
+                            Type::NUMERIC => if r.get::<_, Option<rust_decimal::Decimal>>(i).is_some() { nn += 1 },
+                            Type::FLOAT8 => if r.get::<_, Option<f64>>(i).is_some() { nn += 1 },
+                            Type::DATE => if r.get::<_, Option<chrono::NaiveDate>>(i).is_some() { nn += 1 },
+                            _ => if r.get::<_, Option<chrono::NaiveDateTime>>(i).is_some() { nn += 1 },
+                        }
+                    }
+                }
+                *ops = n * 100; Ok((nn + isum + slen).to_string())
+            }
+            "T5" => {
+                let (sql, parse, bin) = t5_sql(v); let (mut ck, mut bytes) = (0i64, 0i64);
+                for _ in 0..20 {
+                    ck = 0;
+                    for r in c.query(&sql, &[]).await? {
+                        let d: &[u8] = if bin { r.get::<_, &[u8]>(0) } else { &r.get::<_, Raw>(0).0[1..] };
+                        ck += touch(d); bytes += d.len() as i64;
+                        if parse { let _: serde_json::Value = serde_json::from_slice(d)?; }
+                    }
+                }
+                *ops = bytes / 1024; Ok(ck.to_string())
+            }
+            _ => {
+                match v {
+                    "sqltext" => { let mut q = String::with_capacity(64 * 1024); for s0 in (1..=1_000_000).step_by(1000) { sql_text(s0, &mut q); c.batch_execute(&q).await?; } }
+                    "multiparam" => {
+                        let st = c.prepare(&multi_sql()).await?;
+                        for s0 in (1..=1_000_000i32).step_by(1000) {
+                            let (ids, as_, bs, cs): (Vec<i32>, Vec<i32>, Vec<String>, Vec<f64>) =
+                                ((s0..s0 + 1000).collect(), (s0..s0 + 1000).map(|i| i * 3).collect(), (s0..s0 + 1000).map(row_b).collect(), (s0..s0 + 1000).map(|i| i as f64 * 0.5).collect());
+                            let mut p: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(4000);
+                            for k in 0..1000 { p.push(&ids[k]); p.push(&as_[k]); p.push(&bs[k]); p.push(&cs[k]); }
+                            c.execute(&st, &p).await?;
+                        }
+                    }
+                    "batch" => {   // pipelining: 1,000 single-row INSERTs in flight on the connection, then wait for all
+                        let st = c.prepare("INSERT INTO t_bulk (id,a,b,c) VALUES ($1,$2,$3,$4)").await?;
+                        for s0 in (1..=1_000_000i32).step_by(1000) {
+                            let rows: Vec<(i32, i32, String, f64)> = (s0..s0 + 1000).map(|i| (i, i * 3, row_b(i), i as f64 * 0.5)).collect();
+                            let params: Vec<[&(dyn ToSql + Sync); 4]> = rows.iter().map(|r| [&r.0 as &(dyn ToSql + Sync), &r.1, &r.2, &r.3]).collect();
+                            try_join_all(params.iter().map(|p| c.execute(&st, p))).await?;
+                        }
+                    }
+                    _ => {
+                        let mut buf = String::with_capacity(32 * 1024);
+                        for s0 in (1..=1_000_000).step_by(1000) {
+                            copy_text(s0, &mut buf);
+                            let sink = c.copy_in::<_, bytes_crate::Bytes>("COPY t_bulk (id,a,b,c) FROM STDIN").await?;
+                            pin_mut!(sink);
+                            futures_util::SinkExt::send(&mut sink, bytes_crate::Bytes::copy_from_slice(buf.as_bytes())).await?;
+                            sink.finish().await?;
+                        }
+                    }
                 }
                 *ops = 1000; Ok(String::new())
             }
@@ -335,6 +461,7 @@ fn run(a: &Args, rss_start: i64) -> R<()> {
     if a.config != "default" { return na("Rust driver options are covered by the explicit variants"); }
     let (stack, lib) = match a.driver.as_str() {
         "sqlx" => ("rust-sqlx", format!("sqlx {} (postgres)", env!("SQLX_VERSION"))),
+        "tokio-postgres" => ("rust-tokio-postgres", format!("tokio-postgres {}", env!("TOKIO_POSTGRES_VERSION"))),
         _ => ("rust-postgres", format!("postgres {} / tokio-postgres {}", env!("POSTGRES_VERSION"), env!("TOKIO_POSTGRES_VERSION"))),
     };
     let mut meta = serde_json::json!({"stack": stack, "lib": lib, "test": a.test, "variant": a.variant, "config": a.config, "server": a.server});
@@ -343,7 +470,30 @@ fn run(a: &Args, rss_start: i64) -> R<()> {
     let mut iters = vec![];
     let mut ops = 0i64;
     let mut perf = Perf::open();
-    if a.driver == "sqlx" {
+    if a.driver == "tokio-postgres" {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(async {
+            if a.test == "T0" {
+                perf = Perf::open(); let m = Meter::begin(&mut perf);
+                let mut c = async_drv::connect(tls, false).await?; async_drv::exec(&mut c, "SELECT 1").await?;
+                iters.push(m.end(&mut perf, "1".into())); meta["tls"] = async_drv::cipher(&mut c).await.into(); meta["rss_start_kb"] = rss_start.into(); ops = 1;
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            if a.test == "T1" { let mut c2 = async_drv::connect(t1_mode(&a.variant), a.variant == "socket").await?; meta["tls"] = async_drv::cipher(&mut c2).await.into(); }
+            let mut c = async_drv::connect(tls, false).await?;
+            if a.test != "T1" { meta["tls"] = async_drv::cipher(&mut c).await.into(); }
+            meta["rss_baseline_kb"] = status_kb("VmRSS:").into();
+            perf = Perf::open();
+            for k in 0..a.warmup + a.iters {
+                if a.test == "T6" { async_drv::exec(&mut c, "TRUNCATE TABLE t_bulk").await?; }
+                if k < a.warmup { async_drv::step(a, &mut c, &ids, &mut ops).await?; continue; }
+                let m = Meter::begin(&mut perf); let ck = async_drv::step(a, &mut c, &ids, &mut ops).await; let mut r = m.end(&mut perf, ck?);
+                if a.test == "T6" { r["checksum"] = async_drv::verify6(&mut c).await?.into(); }
+                iters.push(r);
+            }
+            Ok(())
+        })?;
+    } else if a.driver == "sqlx" {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         rt.block_on(async {
             if a.test == "T0" {

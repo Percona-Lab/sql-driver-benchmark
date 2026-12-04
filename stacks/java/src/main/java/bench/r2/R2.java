@@ -8,6 +8,8 @@ package bench.r2;
 // prepared = server-side prepared statements (driver option). T3/T4 text = plain statement, binary = server-side
 // prepared; buffered = rows collected into a list first, streamed = rows consumed as they arrive. T6 batch =
 // Statement.add() (R2DBC's batch API), multiparam = one statement with 4,000 bound values.
+// PostgreSQL (SPEC-PG.md): r2dbc-postgresql. Every parameterized statement is prepared and cached (T2 prepared: n/a);
+// text/binary = the forceBinary option off/on; T6 copy = PostgresqlConnection.copyIn.
 
 import static bench.Runner.*;
 
@@ -22,8 +24,19 @@ import reactor.core.publisher.Mono;
 
 public class R2 {
     static String drvName = "mysql";
-    static boolean maria;
+    static boolean maria, pgr;   // pgr: r2dbc-postgresql
     static ConnectionFactory factory(String tls, boolean sock, boolean serverPrep) {
+        if (pgr) {
+            var b = io.r2dbc.postgresql.PostgresqlConnectionConfiguration.builder()
+                .username(env("DB_USER", "bench")).database(env("DB_NAME", "bench")).port(Integer.parseInt(env("DB_PORT", "5432")));
+            if (!env("DB_USER", "").equals("bench_trust")) b = b.password(env("DB_PASS", "bench"));
+            b = sock ? b.socket(env("DB_SOCKET", "/var/run/postgresql") + "/.s.PGSQL." + env("DB_PORT", "5432")) : b.host(env("DB_HOST", "127.0.0.1"));
+            b = b.sslMode(switch (tls) { case "off" -> io.r2dbc.postgresql.client.SSLMode.DISABLE; case "verify" -> io.r2dbc.postgresql.client.SSLMode.VERIFY_FULL;
+                default -> io.r2dbc.postgresql.client.SSLMode.REQUIRE; });
+            if (tls.equals("verify")) b = b.sslRootCert(env("DB_CA", ""));
+            if (serverPrep) b = b.forceBinary(true);
+            return new io.r2dbc.postgresql.PostgresqlConnectionFactory(b.build());
+        }
         String host = env("DB_HOST", "127.0.0.1"); int port = Integer.parseInt(env("DB_PORT", "3306"));
         if (!maria) {
             var b = io.asyncer.r2dbc.mysql.MySqlConnectionConfiguration.builder()
@@ -57,7 +70,8 @@ public class R2 {
     interface BiFunctionRow<T> { T apply(Row r, RowMetadata m); }
     static void exec(Connection c, String sql) { Flux.from(c.createStatement(sql).execute()).concatMap(Result::getRowsUpdated).blockLast(); }
     static String cipher(Connection c) {
-        String v = query(c, "SHOW SESSION STATUS LIKE 'Ssl_cipher'", (r, m) -> r.get(1, String.class)).blockFirst();
+        String v = pgr ? query(c, "SELECT coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), 'none')", (r, m) -> r.get(0, String.class)).blockFirst()
+                       : query(c, "SHOW SESSION STATUS LIKE 'Ssl_cipher'", (r, m) -> r.get(1, String.class)).blockFirst();
         return v == null || v.isEmpty() ? "none" : v;
     }
 
@@ -67,13 +81,14 @@ public class R2 {
     static String t1() {
         ConnectionFactory f = factory(t1mode(), variant.equals("socket"), false);
         int n = t1mode().equals("off") ? 5000 : 2000;
+        if (pgr) n = t1mode().equals("off") && env("DB_USER", "").equals("bench_trust") ? 5000 : 2000;   // SCRAM ~2 ms
         for (int i = 0; i < n; i++) close(open(f));
         ops = n; return Integer.toString(n);
     }
     static String t2() {
         long s = 0;
         if (variant.equals("literal")) for (int id : IDS) s += query(C, "SELECT v FROM t_int WHERE id = " + id, (r, m) -> r.get(0, Long.class)).blockFirst();
-        else for (int id : IDS) s += query(C, "SELECT v FROM t_int WHERE id = ?", (r, m) -> r.get(0, Long.class), id).blockFirst();
+        else for (int id : IDS) s += query(C, pgr ? "SELECT v FROM t_int WHERE id = $1" : "SELECT v FROM t_int WHERE id = ?", (r, m) -> r.get(0, Long.class), id).blockFirst();
         ops = IDS.length; return Long.toString(s);
     }
     static String t3() {
@@ -107,7 +122,7 @@ public class R2 {
             ck = 0;
             List<long[]> l = query(C, p[0], (r, m) -> {
                 if (bin) { ByteBuffer b = r.get(0, ByteBuffer.class); return new long[]{touchBytes(b), b.remaining()}; }
-                String s = r.get(0, String.class); return new long[]{touch(s), s.length()};
+                String s = pgr ? r.get(0, io.r2dbc.postgresql.codec.Json.class).asString() : r.get(0, String.class); return new long[]{touch(s), s.length()};
             }).collectList().block();
             for (long[] x : l) { ck += x[0]; bytes += x[1]; }
         }
@@ -121,15 +136,24 @@ public class R2 {
                 exec(C, sb.toString());
             }
         } else if (variant.equals("multiparam")) {
-            String sql = "INSERT INTO t_bulk (id,a,b,c) VALUES " + String.join(",", Collections.nCopies(1000, "(?,?,?,?)"));
+            StringBuilder ph = new StringBuilder();
+            for (int k = 0; k < 1000; k++) ph.append(k > 0 ? "," : "").append(pgr ? "($" + (4 * k + 1) + ",$" + (4 * k + 2) + ",$" + (4 * k + 3) + ",$" + (4 * k + 4) + ")" : "(?,?,?,?)");
+            String sql = "INSERT INTO t_bulk (id,a,b,c) VALUES " + ph;
             for (int st = 1; st <= 1_000_000; st += 1000) {
                 Statement s = C.createStatement(sql); int k = 0;
                 for (int i = st; i < st + 1000; i++) { s.bind(k++, i); s.bind(k++, i * 3); s.bind(k++, rowB(i)); s.bind(k++, i * 0.5); }
                 Flux.from(s.execute()).concatMap(Result::getRowsUpdated).blockLast();
             }
+        } else if (variant.equals("copy")) {   // r2dbc-postgresql: copyIn, 1,000 rows per COPY (text format)
+            var pc = (io.r2dbc.postgresql.api.PostgresqlConnection) C;
+            for (int st = 1; st <= 1_000_000; st += 1000) {
+                StringBuilder sb = new StringBuilder(32 * 1024);
+                for (int i = st; i < st + 1000; i++) sb.append(i).append('\t').append(i * 3).append('\t').append(rowB(i)).append('\t').append(i * 0.5).append('\n');
+                pc.copyIn("COPY t_bulk (id,a,b,c) FROM STDIN", Mono.just(io.netty.buffer.Unpooled.wrappedBuffer(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))).block();
+            }
         } else {   // batch: Statement.add()
             for (int st = 1; st <= 1_000_000; st += 1000) {
-                Statement s = C.createStatement("INSERT INTO t_bulk (id,a,b,c) VALUES (?,?,?,?)");
+                Statement s = C.createStatement(pgr ? "INSERT INTO t_bulk (id,a,b,c) VALUES ($1,$2,$3,$4)" : "INSERT INTO t_bulk (id,a,b,c) VALUES (?,?,?,?)");
                 for (int i = st; i < st + 1000; i++) {
                     s.bind(0, i).bind(1, i * 3).bind(2, rowB(i)).bind(3, i * 0.5);
                     if (i < st + 999) s.add();
@@ -161,15 +185,17 @@ public class R2 {
     }
 
     static void run(long rssStart) throws Exception {
-        maria = drvName.equals("mariadb");
+        maria = drvName.equals("mariadb"); pgr = drvName.equals("postgresql"); pg = pgr;
+        if (pgr && test.equals("T2") && variant.equals("prepared")) throw new NA("r2dbc-postgresql prepares and caches every parameterized statement (see param)");
+        if (pgr && test.equals("T1") && variant.equals("tls-direct")) throw new NA("r2dbc-postgresql has no direct TLS negotiation");
         if (!config.equals("default")) throw new NA("R2DBC driver options are covered by the explicit variants");
         if (test.equals("T1") && variant.contains("resume")) throw new NA("R2DBC drivers expose no TLS session resumption control");
         if (!maria && env("DB_USER", "").equals("bench_ed")) throw new NA("r2dbc-mysql has no ed25519 authentication");
         if (maria && server.equals("ps") && test.equals("T1") && variant.equals("socket"))
             throw new NA("r2dbc-mariadb 1.3.0 is refused over the Unix socket for a caching_sha2_password user (Access denied; TCP works)");
-        String stack = maria ? "java-r2dbc-mariadb" : "java-r2dbc-mysql";
-        Package pk = (maria ? org.mariadb.r2dbc.MariadbConnectionFactory.class : io.asyncer.r2dbc.mysql.MySqlConnectionFactory.class).getPackage();
-        String lib = (maria ? "r2dbc-mariadb " : "r2dbc-mysql ") + pk.getImplementationVersion() + " (Reactor " + reactor.core.publisher.Flux.class.getPackage().getImplementationVersion() + ", Java " + Runtime.version() + ")";
+        String stack = pgr ? "java-r2dbc-postgresql" : maria ? "java-r2dbc-mariadb" : "java-r2dbc-mysql";
+        Package pk = (pgr ? io.r2dbc.postgresql.PostgresqlConnectionFactory.class : maria ? org.mariadb.r2dbc.MariadbConnectionFactory.class : io.asyncer.r2dbc.mysql.MySqlConnectionFactory.class).getPackage();
+        String lib = (pgr ? "r2dbc-postgresql " : maria ? "r2dbc-mariadb " : "r2dbc-mysql ") + pk.getImplementationVersion() + " (Reactor " + reactor.core.publisher.Flux.class.getPackage().getImplementationVersion() + ", Java " + Runtime.version() + ")";
         String tls = env("DB_TLS", "off");
         boolean serverPrep = variant.equals("prepared") || variant.startsWith("binary") || variant.endsWith("binary");
         StringBuilder meta = new StringBuilder(String.format("{\"stack\":\"%s\",\"lib\":\"%s\",\"test\":\"%s\",\"variant\":\"%s\",\"config\":\"%s\",\"server\":\"%s\"",
@@ -211,7 +237,7 @@ public class R2 {
             if (i < warmup) { step(); continue; }
             begin(); String ck = step(); String rec = end(ck);
             if (test.equals("T6")) {
-                String v = query(C, "SELECT COUNT(*), CAST(SUM(a) AS SIGNED), CAST(SUM(CHAR_LENGTH(b)) AS SIGNED) FROM t_bulk",
+                String v = query(C, pgr ? "SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk" : "SELECT COUNT(*), CAST(SUM(a) AS SIGNED), CAST(SUM(CHAR_LENGTH(b)) AS SIGNED) FROM t_bulk",
                     (r, m) -> r.get(0, Long.class) + ":" + r.get(1, Long.class) + ":" + r.get(2, Long.class)).blockFirst();
                 rec = rec.replace("\"checksum\":\"\"", "\"checksum\":\"" + v + "\"");
             }

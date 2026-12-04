@@ -1,9 +1,20 @@
 # Ruby framework runner (Phase 3): ActiveRecord and Sequel, both on the mysql2 gem (compare against rb-mysql2).
 # default config: the framework's usual model idiom; tuned: the framework's own lighter API (no model objects / bulk insert),
 # exactly as listed in reports/tuned.json.
+# PostgreSQL (DB_KIND=pg, SPEC-PG.md): both on the pg gem (rb-pg): ActiveRecord adapter postgresql, Sequel adapter
+# postgres. Sequel's streamed variant uses Dataset#use_cursor there (Dataset#stream needs the sequel_pg extension).
 require_relative "harness"
+PG_MODE = ENV["DB_KIND"] == "pg"
+CIPHER_SQL = PG_MODE ? "SELECT 'Ssl_cipher', coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), '')" : "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
 
 def conn_opts(tls, sock)
+  if PG_MODE
+    o = { username: env("DB_USER", "bench"), password: env("DB_PASS", "bench"), database: env("DB_NAME", "bench"), port: env("DB_PORT", "5432").to_i,
+          host: sock ? env("DB_SOCKET", "/var/run/postgresql") : env("DB_HOST", "127.0.0.1"),
+          sslmode: { "off" => "disable", "on" => "require", "verify" => "verify-full" }[tls] }
+    o[:sslrootcert] = env("DB_CA") if tls == "verify"
+    return o
+  end
   o = { username: env("DB_USER", "bench"), password: env("DB_PASS", "bench"), database: env("DB_NAME", "bench") }
   sock ? o[:socket] = env("DB_SOCKET") : o.merge!(host: env("DB_HOST", "127.0.0.1"), port: env("DB_PORT", "3306").to_i)
   o[:ssl_mode] = { "off" => :disabled, "on" => :required, "verify" => :verify_identity }[tls]
@@ -16,13 +27,13 @@ def bulk_rows(st) = (st...st + 1000).map { |i| { id: i, a: i * 3, b: row_b(i), c
 # ------------------------------------------------------------------ ActiveRecord
 class ArFw
   def initialize
-    require "mysql2"; require "active_record"
+    PG_MODE ? require("pg") : require("mysql2"); require "active_record"
     ActiveRecord.default_timezone = :utc
   end
   def name = "rb-activerecord"
-  def lib = "ActiveRecord #{ActiveRecord::VERSION::STRING} on mysql2 #{Mysql2::VERSION} (ruby #{RUBY_VERSION})"
+  def lib = "ActiveRecord #{ActiveRecord::VERSION::STRING} on #{PG_MODE ? "pg #{PG::VERSION}" : "mysql2 #{Mysql2::VERSION}"} (ruby #{RUBY_VERSION})"
   def open(tls, sock = false)
-    ActiveRecord::Base.establish_connection(adapter: "mysql2", pool: 1, **conn_opts(tls, sock))
+    ActiveRecord::Base.establish_connection(adapter: PG_MODE ? "postgresql" : "mysql2", pool: 1, **conn_opts(tls, sock))
     unless defined?(::TInt)
       Object.const_set(:TInt, Class.new(ActiveRecord::Base) { self.table_name = "t_int" })
       Object.const_set(:TBlob, Class.new(ActiveRecord::Base) { self.table_name = "t_blob"; attribute :doc, :string })   # JSON column read as text, as in the other stacks
@@ -34,7 +45,7 @@ class ArFw
   end
   def pool = ActiveRecord::Base.connection_pool
   def raw(sql) = ActiveRecord::Base.lease_connection.select_rows(sql)
-  def cipher = (r = raw("SHOW SESSION STATUS LIKE 'Ssl_cipher'").first; r && !r[1].to_s.empty? ? r[1] : "none")
+  def cipher = (r = raw(CIPHER_SQL).first; r && !r[1].to_s.empty? ? r[1] : "none")
   def close = ActiveRecord::Base.connection_handler.clear_all_connections!
   def t1(n) = n.times { pool.with_connection(&:verify!); pool.disconnect! }   # pool checkout of a new connection (connect + session setup)
   # Point select: find (cached statement) in both configs. Measured alternatives were slower: where(id:).pick(:v) 21.7 us,
@@ -70,18 +81,20 @@ end
 
 # ------------------------------------------------------------------ Sequel
 class SequelFw
-  def initialize = (require "mysql2"; require "sequel")
+  def initialize = (PG_MODE ? require("pg") : require("mysql2"); require "sequel")
   def name = "rb-sequel"
-  def lib = "Sequel #{Sequel.version} on mysql2 #{Mysql2::VERSION} (ruby #{RUBY_VERSION})"
+  def lib = "Sequel #{Sequel.version} on #{PG_MODE ? "pg #{PG::VERSION}" : "mysql2 #{Mysql2::VERSION}"} (ruby #{RUBY_VERSION})"
   def open(tls, sock = false)
-    @db = Sequel.connect(adapter: "mysql2", max_connections: 1, **conn_opts(tls, sock))
+    o = conn_opts(tls, sock)
+    o[:user] = o.delete(:username) if PG_MODE
+    @db = Sequel.connect(adapter: PG_MODE ? "postgres" : "mysql2", max_connections: 1, **o)
     @db.timezone = :utc
     m = ->(t) { Class.new(Sequel::Model(@db[t])) }
     @m = { int: m.(:t_int), blob: m.(:t_blob), bulk: m.(:t_bulk), wint: m.(:t_wide_int), wmix: m.(:t_wide_mix) }
     @m[:bulk].unrestrict_primary_key
   end
   def raw(sql) = @db.fetch(sql).map { |h| h.values }
-  def cipher = (r = raw("SHOW SESSION STATUS LIKE 'Ssl_cipher'").first; r && !r[1].to_s.empty? ? r[1] : "none")
+  def cipher = (r = raw(CIPHER_SQL).first; r && !r[1].to_s.empty? ? r[1] : "none")
   def close = @db.disconnect
   def t1(n) = n.times { @db.synchronize { |_c| }; @db.disconnect }   # pool creates a new connection (connect + session setup)
   # Point select: Model[pk] (cached primary-key lookup) in both configs. Measured alternatives were slower: prepared
@@ -89,10 +102,11 @@ class SequelFw
   def t2(ids) = (s = 0; k = @m[:int]; ids.each { |id| s += k[id].v }; s)
   def t3(streamed)
     s = 0
+    stream = ->(ds) { PG_MODE ? ds.use_cursor(rows_per_fetch: 1000) : ds.stream }
     if TUNED
-      streamed ? @db[:t_int].select(:v).stream.each { |h| s += h[:v] } : @db[:t_int].select_map(:v).each { |v| s += v }
+      streamed ? stream.(@db[:t_int].select(:v)).each { |h| s += h[:v] } : @db[:t_int].select_map(:v).each { |v| s += v }
     else
-      ds = @m[:int].dataset; (streamed ? ds.stream : ds).each { |o| s += o.v }
+      ds = @m[:int].dataset; (streamed ? stream.(ds) : ds).each { |o| s += o.v }
     end
     s
   end
@@ -138,17 +152,17 @@ def main
     perf_open; m = Meter.new; m.begin_; D.open(tls); D.raw("SELECT 1"); r = m.end_(1)
     meta.merge!(tls: D.cipher, ops_per_iter: 1, warmup: 0, rss_start_kb: RSS_START); write.([r]); return
   end
-  raise NA, "frameworks are measured on tcp, socket, tls and tls-verify" if A[:test] == "T1" && (V.include?("resume") || V.include?("@"))
+  raise NA, "frameworks are measured on tcp, socket, tls and tls-verify" if A[:test] == "T1" && (V.include?("resume") || V.include?("@") || V == "tls-direct" || env("DB_USER") == "bench_trust")
   raise NA, "frameworks bind parameters themselves (variant: param)" if A[:test] == "T2" && V != "param"
-  raise NA, "the frameworks use mysql2 text protocol queries" if (A[:test] == "T3" && V.start_with?("binary")) || (A[:test] == "T4" && V.end_with?("binary"))
-  raise NA, "ORM inserts use the batch variant" if A[:test] == "T6" && V != "batch"
+  raise NA, (PG_MODE ? "the frameworks read text results through the pg gem" : "the frameworks use mysql2 text protocol queries") if (A[:test] == "T3" && V.start_with?("binary")) || (A[:test] == "T4" && V.end_with?("binary"))
+  raise NA, "ORM inserts use the batch variant (COPY is a driver API)" if A[:test] == "T6" && V != "batch"
   t1tls = V.start_with?("tls-verify") ? "verify" : V.start_with?("tls") ? "on" : "off"
   D.open(A[:test] == "T1" ? t1tls : tls, A[:test] == "T1" && V == "socket")
   meta[:tls] = D.cipher
   ids = A[:test] == "T2" ? File.readlines(File.join(env("DATA_DIR", "/root/bench/data"), "ids_200k.txt")).map(&:to_i) : nil
   ops = 0
   fn = case A[:test]
-       when "T1" then -> { n = t1tls == "off" ? 3000 : 2000; D.t1(n); ops = n; n }
+       when "T1" then -> { n = PG_MODE ? 1000 : t1tls == "off" ? 3000 : 2000; D.t1(n); ops = n; n }   # PostgreSQL: SCRAM ~2 ms
        when "T2" then -> { ops = ids.size; D.t2(ids) }
        when "T3" then -> { ops = 1_000_000; D.t3(V.include?("streamed")) }
        when "T4" then -> { ck, n = touch_rows(D.t4(V.start_with?("int") ? "int" : "mix")); ops = n * 100; ck }
@@ -160,7 +174,7 @@ def main
   meta[:rss_baseline_kb] = status_kb("VmRSS:")   # after load + connect + schema reflection, before warm-up
   t6 = A[:test] == "T6"
   iters = iterate(meta, fn, reset: t6 ? -> { D.raw("TRUNCATE TABLE t_bulk") } : nil,
-                  post: t6 ? -> { { checksum: D.raw("SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk").first.map { |v| v.to_i.to_s }.join(":") } } : nil)
+                  post: t6 ? -> { { checksum: D.raw("SELECT COUNT(*) AS n, SUM(a) AS sa, SUM(CHAR_LENGTH(b)) AS sb FROM t_bulk").first.map { |v| v.to_i.to_s }.join(":") } } : nil)
   meta.merge!(ops_per_iter: ops, warmup: A[:warmup]); write.(iters)
 end
 begin

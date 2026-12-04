@@ -282,11 +282,7 @@ static partial class P
                 case "--config": config = a[++i]; break; case "--server": server = a[++i]; break; case "--out": outPath = a[++i]; break;
                 case "--warmup": warmup = int.Parse(a[++i]); break; case "--fw": fwName = a[++i]; break; case "--iters": iters = int.Parse(a[++i]); break; case "--floor": floor = true; break;
             }
-#if PG
-        if (fwName != null) { Console.Error.WriteLine("frameworks: not built yet"); return 1; }
-#else
         if (fwName != null) return RunFw(fwName, rssStart);   // Phase 3 frameworks (Fw.cs)
-#endif
         try { Run(rssStart); return 0; }
         catch (NA e) { Console.Error.WriteLine("n/a: " + e.Message); return 3; }
         catch (Exception e) { var m = e.GetType().Name + ": " + e.Message.Split('\n')[0]; for (var x = e.InnerException; x != null; x = x.InnerException) m += " <- " + x.GetType().Name + ": " + x.Message.Split('\n')[0]; Console.Error.WriteLine(m); return 1; }

@@ -129,8 +129,30 @@ for _d in ("pgx", "pgx-stdlib", "lib-pq"):
     STACKS_PG["go-" + _d] = ("stacks/go", ["./runner", "--driver", _d], False)
 for _d in ("pg", "pg-native", "postgres"):
     STACKS_PG["node-" + ("postgres-js" if _d == "postgres" else _d)] = ("stacks/node", ["/opt/node/bin/node", "pg.mjs", "--driver", _d], True)
-for _d in ("postgres", "sqlx"):
+for _d in ("postgres", "sqlx", "tokio-postgres"):
     STACKS_PG["rust-" + _d] = ("stacks/rust-pg", ["./target/release/runner", "--driver", _d], False)
+# Tier 3 (SPEC-PG.md): asyncio drivers, R2DBC, Perl DBI, ODBC
+for _d in ("asyncpg", "psycopg"):
+    STACKS_PG["py-" + ("asyncpg" if _d == "asyncpg" else "psycopg-async")] = ("stacks/python", ["venv/bin/python", "pgaio.py", "--driver", _d], False)
+STACKS_PG["java-r2dbc-postgresql"] = ("stacks/java", ["./run", "--r2dbc", "postgresql"], True)
+STACKS_PG["perl-dbd-pg"] = ("stacks/perl", ["./run", "--driver", "pg"], False)
+STACKS_PG["odbc-psqlodbc"] = ("stacks/odbc", ["./run", "--driver", "psqlodbc"], False)
+# frameworks on PostgreSQL (same names as on MySQL; each on its PostgreSQL driver, see SPEC-PG.md)
+for _f in ("sqlalchemy-core", "sqlalchemy-orm", "django-orm"):
+    STACKS_PG["py-" + _f] = STACKS["py-" + _f]
+for _f in ("hibernate", "jooq", "jdbctemplate"):
+    STACKS_PG["java-" + _f] = STACKS["java-" + _f]
+for _f in ("sqlx", "gorm"):
+    STACKS_PG["go-" + _f] = STACKS["go-" + _f]
+for _f in ("knex", "sequelize", "typeorm", "drizzle", "prisma"):
+    STACKS_PG["node-" + _f] = STACKS["node-" + _f]
+for _f in ("dbal", "doctrine-orm", "eloquent", "activerecord", "sequel"):
+    _k = ("php-" if _f in ("dbal", "doctrine-orm", "eloquent") else "rb-") + _f
+    STACKS_PG[_k] = STACKS[_k]
+for _f in ("dapper", "efcore"):
+    STACKS_PG["dotnet-" + _f] = ("stacks/dotnet-pg", ["./run", "--fw", _f], True)
+for _f in ("diesel", "seaorm"):
+    STACKS_PG["rust-" + _f] = ("stacks/rust-pg/fw", ["./target/release/fwrunner", "--fw", _f], False)
 
 
 def stack_def(stack, server):

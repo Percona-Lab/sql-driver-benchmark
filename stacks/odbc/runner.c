@@ -7,6 +7,8 @@
  * (both drivers prepare on the server by default). T3/T4 text = SQLExecDirect, binary = SQLPrepare/SQLExecute;
  * streamed = the driver's no-cache option (NO_CACHE=1) with a forward-only cursor. T6 batch = parameter arrays
  * (SQL_ATTR_PARAMSET_SIZE = 1000), ODBC's batch API.
+ * PostgreSQL (--driver psqlodbc, SPEC-PG.md): psqlODBC (ANSI driver, on libpq). Results are text (T3/T4 binary: n/a);
+ * streamed = UseDeclareFetch=1 (a cursor read 1,000 rows at a time); T6 copy: no COPY API in ODBC (n/a).
  */
 #include "../c/bench.h"
 #include <sql.h>
@@ -27,11 +29,22 @@ static void die_odbc(SQLSMALLINT type, SQLHANDLE h, const char *what) {
 }
 #define OK(rc, type, h, what) do { SQLRETURN _r = (rc); if (_r != SQL_SUCCESS && _r != SQL_SUCCESS_WITH_INFO && _r != SQL_NO_DATA) die_odbc(type, h, what); } while (0)
 
-enum { TLS_OFF, TLS_ON, TLS_VERIFY };
+enum { TLS_OFF, TLS_ON, TLS_VERIFY, TLS_DIRECT };
 static int is_maria(void) { return !strcmp(g_driver, "mariadb"); }
+static int is_pg(void) { return !strcmp(g_driver, "psqlodbc"); }
 
 static SQLHDBC db_connect(int tls, int sock, int nocache) {
   char cs[1024]; int n;
+  if (is_pg()) {
+    n = snprintf(cs, sizeof cs, "DRIVER=%s;Server=%s;Port=%s;Database=%s;Uid=%s;", E("ODBC_PSQL", ""),
+                 sock ? E("DB_SOCKET", "/var/run/postgresql") : E("DB_HOST", "127.0.0.1"), E("DB_PORT", "5432"), E("DB_NAME", "bench"), E("DB_USER", "bench"));
+    if (*E("DB_PASS", "")) n += snprintf(cs + n, sizeof cs - n, "Pwd=%s;", E("DB_PASS", ""));
+    n += snprintf(cs + n, sizeof cs - n, "SSLmode=%s;", tls == TLS_OFF ? "disable" : tls == TLS_VERIFY ? "verify-full" : "require");
+    if (tls == TLS_VERIFY) n += snprintf(cs + n, sizeof cs - n, "pqopt={sslrootcert=%s};", E("DB_CA", ""));
+    if (tls == TLS_DIRECT) n += snprintf(cs + n, sizeof cs - n, "pqopt={sslnegotiation=direct};");
+    if (nocache) n += snprintf(cs + n, sizeof cs - n, "UseDeclareFetch=1;Fetch=1000;");
+    goto connect;
+  }
   const char *lib = is_maria() ? E("ODBC_MARIADB", "") : E("ODBC_MYSQL", "");
   n = snprintf(cs, sizeof cs, "DRIVER=%s;DATABASE=%s;UID=%s;PWD=%s;", lib, E("DB_NAME", "bench"), E("DB_USER", "bench"), E("DB_PASS", "bench"));
   if (sock) n += snprintf(cs + n, sizeof cs - n, "SERVER=localhost;SOCKET=%s;", E("DB_SOCKET", ""));
@@ -48,6 +61,7 @@ static SQLHDBC db_connect(int tls, int sock, int nocache) {
     else n += snprintf(cs + n, sizeof cs - n, "SSLMODE=VERIFY_IDENTITY;SSLCA=%s;", E("DB_CA", ""));
   }
   if (nocache) n += snprintf(cs + n, sizeof cs - n, "NO_CACHE=1;");
+connect:;
   SQLHDBC dbc;
   OK(SQLAllocHandle(SQL_HANDLE_DBC, g_env, &dbc), SQL_HANDLE_ENV, g_env, "alloc dbc");
   SQLRETURN rc = SQLDriverConnect(dbc, NULL, (SQLCHAR *)cs, SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
@@ -66,16 +80,24 @@ static void exec_direct(SQLHDBC dbc, const char *sql) {
 }
 static void record_tls(SQLHDBC dbc) {
   SQLHSTMT s = stmt(dbc); char v[96] = ""; SQLLEN ind;
-  OK(SQLExecDirect(s, (SQLCHAR *)"SHOW SESSION STATUS LIKE 'Ssl_cipher'", SQL_NTS), SQL_HANDLE_STMT, s, "cipher");
-  if (SQLFetch(s) == SQL_SUCCESS) SQLGetData(s, 2, SQL_C_CHAR, v, sizeof v, &ind);
+  if (is_pg()) {
+    OK(SQLExecDirect(s, (SQLCHAR *)"SELECT coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), '')", SQL_NTS), SQL_HANDLE_STMT, s, "cipher");
+    if (SQLFetch(s) == SQL_SUCCESS) SQLGetData(s, 1, SQL_C_CHAR, v, sizeof v, &ind);
+  } else {
+    OK(SQLExecDirect(s, (SQLCHAR *)"SHOW SESSION STATUS LIKE 'Ssl_cipher'", SQL_NTS), SQL_HANDLE_STMT, s, "cipher");
+    if (SQLFetch(s) == SQL_SUCCESS) SQLGetData(s, 2, SQL_C_CHAR, v, sizeof v, &ind);
+  }
   snprintf(g_tls, sizeof g_tls, "%s", *v ? v : "none");
   SQLFreeHandle(SQL_HANDLE_STMT, s);
 }
 
 /* ------------------------------------------------------------------ tests */
-static int t1_tls(void) { return !strncmp(g_variant, "tls-verify", 10) ? TLS_VERIFY : !strncmp(g_variant, "tls", 3) ? TLS_ON : TLS_OFF; }
+static int t1_tls(void) {
+  return !strncmp(g_variant, "tls-verify", 10) ? TLS_VERIFY : !strcmp(g_variant, "tls-direct") ? TLS_DIRECT : !strncmp(g_variant, "tls", 3) ? TLS_ON : TLS_OFF;
+}
 static void t1(char *ck) {
   int n = t1_tls() == TLS_OFF ? 5000 : 2000;
+  if (is_pg()) n = t1_tls() == TLS_OFF && !strcmp(E("DB_USER", ""), "bench_trust") ? 5000 : 2000;   /* SCRAM ~2 ms */
   for (int i = 0; i < n; i++) db_close(db_connect(t1_tls(), !strcmp(g_variant, "socket"), 0));
   g_ops = n; snprintf(ck, 96, "%d", n);
 }
@@ -107,6 +129,7 @@ static void t2(char *ck) {
   g_ops = g_nids; snprintf(ck, 96, "%lld", s);
 }
 static SQLHSTMT run_query(SQLHDBC dbc, const char *sql, int binary) {
+  if (binary && is_pg()) b_na("psqlODBC reads results in text format only");
   SQLHSTMT h = stmt(dbc);
   if (g_tuned) SQLSetStmtAttr(h, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)1000, 0);
   if (binary) { OK(SQLPrepare(h, (SQLCHAR *)sql, SQL_NTS), SQL_HANDLE_STMT, h, "prepare"); OK(SQLExecute(h), SQL_HANDLE_STMT, h, "execute"); }
@@ -198,7 +221,12 @@ static void t6(char *ck) {
       int n = sprintf(sql, "INSERT INTO t_bulk (id,a,b,c) VALUES ");
       for (int i = st; i < st + T6_BATCH; i++) {
         row_b(i, b); char eb[64]; int k = 0;
-        for (char *p = b; *p; p++) { if (*p == '\'' || *p == '\\') eb[k++] = '\\'; eb[k++] = *p; } eb[k] = 0;
+        for (char *p = b; *p; p++) {
+          if (is_pg()) { if (*p == '\'') eb[k++] = '\''; }   /* PostgreSQL: double the quote (standard_conforming_strings) */
+          else if (*p == '\'' || *p == '\\') eb[k++] = '\\';
+          eb[k++] = *p;
+        }
+        eb[k] = 0;
         n += sprintf(sql + n, "%s(%d,%d,'%s',%.17g)", i > st ? "," : "", i, i * 3, eb, i * 0.5);
       }
       exec_direct(g_dbc, sql);
@@ -220,6 +248,8 @@ static void t6(char *ck) {
       OK(SQLExecute(h), SQL_HANDLE_STMT, h, "execute");
     }
     SQLFreeHandle(SQL_HANDLE_STMT, h); free(sql);
+  } else if (!strcmp(g_variant, "copy")) {
+    b_na("ODBC has no COPY API");
   } else {   /* batch: parameter arrays */
     SQLHSTMT h = stmt(g_dbc);
     OK(SQLPrepare(h, (SQLCHAR *)"INSERT INTO t_bulk (id,a,b,c) VALUES (?,?,?,?)", SQL_NTS), SQL_HANDLE_STMT, h, "prepare");
@@ -255,7 +285,7 @@ int main(int argc, char **argv) {
   }
   g_tuned = !strcmp(g_config, "tuned");
   if (g_tuned && strcmp(g_test, "T3") && strcmp(g_test, "T4")) b_na("tuned (block fetch) applies to large results");
-  const char *stack = is_maria() ? "odbc-mariadb" : "odbc-mysql";
+  const char *stack = is_pg() ? "odbc-psqlodbc" : is_maria() ? "odbc-mariadb" : "odbc-mysql";
   SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &g_env);
   SQLSetEnvAttr(g_env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER)SQL_OV_ODBC3, 0);
   SQLSetEnvAttr(g_env, SQL_ATTR_CONNECTION_POOLING, (SQLPOINTER)SQL_CP_OFF, 0);

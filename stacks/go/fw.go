@@ -1,9 +1,10 @@
 package main
 
-// Phase 3: Go frameworks on go-sql-driver/mysql (the driver measured as go-sql-driver).
+// Phase 3: Go frameworks on go-sql-driver/mysql (the driver measured as go-sql-driver), and on PostgreSQL
+// (DB_KIND=pg, SPEC-PG.md) on pgx through database/sql (go-pgx-stdlib), which gorm.io/driver/postgres uses.
 //   sqlx  jmoiron/sqlx: struct scanning, Get/Select/NamedExec on database/sql
-//   gorm  GORM v2 with gorm.io/driver/mysql (go-sql-driver underneath)
-// default = the idiom most code uses; tuned = framework options plus go-sql-driver's interpolateParams.
+//   gorm  GORM v2 with gorm.io/driver/mysql or gorm.io/driver/postgres
+// default = the idiom most code uses; tuned = framework options plus go-sql-driver's interpolateParams (MySQL).
 
 import (
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	gmysql "gorm.io/driver/mysql"
+	gpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -28,6 +30,39 @@ func depVersion(path string) string {
 		}
 	}
 	return "?"
+}
+
+// dbBase: the measured driver a framework runs on (setup, checksums, cipher and its *sql.DB).
+type dbBase interface {
+	Driver
+	DB() *sql.DB
+	Tuned() bool
+	IsPG() bool
+}
+
+func (d *SQLDriver) DB() *sql.DB  { return d.db }
+func (d *SQLDriver) Tuned() bool  { return d.tuned }
+func (d *SQLDriver) IsPG() bool   { return false }
+func (d *PGSQL) DB() *sql.DB      { return d.db }
+func (d *PGSQL) Tuned() bool      { return d.tuned }
+func (d *PGSQL) IsPG() bool       { return true }
+func baseLib(d dbBase) string {
+	if d.IsPG() {
+		return "pgx/v5 stdlib " + depVersion("github.com/jackc/pgx/v5")
+	}
+	return "go-sql-driver/mysql " + depVersion("github.com/go-sql-driver/mysql")
+}
+
+// fwFormat: which result format the framework cells use. MySQL: text protocol; PostgreSQL: pgx's default extended
+// protocol with binary results (the frameworks' queries go through it), so the binary variants are measured there.
+func fwFormat(pg, binary bool) (bool, string) {
+	if pg && !binary {
+		return false, "pgx reads results in binary format through database/sql (variant: binary)"
+	}
+	if !pg && binary {
+		return false, "measured on the text protocol"
+	}
+	return true, ""
 }
 
 // Decimal holds a DECIMAL column as text (Go has no decimal type); the touch rule counts it as non-NULL only.
@@ -77,25 +112,29 @@ func (TBulk) TableName() string { return "t_bulk" }
 
 // ---------------------------------------------------------------------------------------------- sqlx
 type Sqlx struct {
-	SQLDriver
+	dbBase
 	x *sqlx.DB
 }
 
 func (d *Sqlx) Name() string { return "go-sqlx" }
 func (d *Sqlx) Lib() string {
-	return "sqlx " + depVersion("github.com/jmoiron/sqlx") + " on go-sql-driver/mysql " + depVersion("github.com/go-sql-driver/mysql")
+	return "sqlx " + depVersion("github.com/jmoiron/sqlx") + " on " + baseLib(d.dbBase)
 }
 func (d *Sqlx) Open(tlsMode string) error {
-	if err := d.SQLDriver.Open(tlsMode); err != nil {
+	if err := d.dbBase.Open(tlsMode); err != nil {
 		return err
 	}
-	d.db.SetMaxOpenConns(2) // the base driver pins one connection (setup, checksums); the framework uses the other
-	d.db.SetMaxIdleConns(2)
-	d.x = sqlx.NewDb(d.db, "mysql")
+	d.DB().SetMaxOpenConns(2) // the base driver pins one connection (setup, checksums); the framework uses the other
+	d.DB().SetMaxIdleConns(2)
+	if d.IsPG() {
+		d.x = sqlx.NewDb(d.DB(), "pgx") // $n placeholders
+	} else {
+		d.x = sqlx.NewDb(d.DB(), "mysql")
+	}
 	return nil
 }
 func (d *Sqlx) Connect(string, bool) (func() error, error) {
-	return nil, na("sqlx uses database/sql connections (see go-sql-driver)")
+	return nil, na("sqlx uses database/sql connections (see the driver results)")
 }
 func (d *Sqlx) T2(variant string, ids []int) (int64, error) {
 	if variant != "param" {
@@ -103,7 +142,7 @@ func (d *Sqlx) T2(variant string, ids []int) (int64, error) {
 	}
 	var s, v int64
 	for _, id := range ids {
-		if err := d.x.Get(&v, "SELECT v FROM t_int WHERE id = ?", id); err != nil {
+		if err := d.x.Get(&v, d.x.Rebind("SELECT v FROM t_int WHERE id = ?"), id); err != nil {
 			return 0, err
 		}
 		s += v
@@ -111,8 +150,8 @@ func (d *Sqlx) T2(variant string, ids []int) (int64, error) {
 	return s, nil
 }
 func (d *Sqlx) T3(variant string) (int64, error) {
-	if strings.HasPrefix(variant, "binary") {
-		return 0, na("measured on the text protocol")
+	if ok, why := fwFormat(d.IsPG(), strings.HasPrefix(variant, "binary")); !ok {
+		return 0, na(why)
 	}
 	var s int64
 	if strings.Contains(variant, "streamed") {
@@ -139,8 +178,8 @@ func (d *Sqlx) T3(variant string) (int64, error) {
 	return s, nil
 }
 func (d *Sqlx) T4(variant string) (int64, int, error) {
-	if strings.HasSuffix(variant, "binary") {
-		return 0, 0, na("measured on the text protocol")
+	if ok, why := fwFormat(d.IsPG(), strings.HasSuffix(variant, "binary")); !ok {
+		return 0, 0, na(why)
 	}
 	var nn, isum, slen int64
 	if strings.HasPrefix(variant, "int") {
@@ -202,31 +241,35 @@ func (d *Sqlx) T6(variant string) error {
 
 // ---------------------------------------------------------------------------------------------- GORM
 type Gorm struct {
-	SQLDriver
+	dbBase
 	g *gorm.DB
 }
 
 func (d *Gorm) Name() string { return "go-gorm" }
 func (d *Gorm) Lib() string {
-	return "GORM " + depVersion("gorm.io/gorm") + " on go-sql-driver/mysql " + depVersion("github.com/go-sql-driver/mysql")
+	return "GORM " + depVersion("gorm.io/gorm") + " on " + baseLib(d.dbBase)
 }
 func (d *Gorm) Open(tlsMode string) error {
-	if err := d.SQLDriver.Open(tlsMode); err != nil {
+	if err := d.dbBase.Open(tlsMode); err != nil {
 		return err
 	}
-	d.db.SetMaxOpenConns(2) // the base driver pins one connection (setup, checksums); the framework uses the other
-	d.db.SetMaxIdleConns(2)
+	d.DB().SetMaxOpenConns(2) // the base driver pins one connection (setup, checksums); the framework uses the other
+	d.DB().SetMaxIdleConns(2)
 	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
-	if d.tuned { // documented performance options
+	if d.Tuned() { // documented performance options
 		cfg.SkipDefaultTransaction = true
 		cfg.PrepareStmt = true
 	}
-	g, err := gorm.Open(gmysql.New(gmysql.Config{Conn: d.db, SkipInitializeWithVersion: true}), cfg)
+	var dial gorm.Dialector = gmysql.New(gmysql.Config{Conn: d.DB(), SkipInitializeWithVersion: true})
+	if d.IsPG() {
+		dial = gpostgres.New(gpostgres.Config{Conn: d.DB()})
+	}
+	g, err := gorm.Open(dial, cfg)
 	d.g = g
 	return err
 }
 func (d *Gorm) Connect(string, bool) (func() error, error) {
-	return nil, na("GORM uses database/sql connections (see go-sql-driver)")
+	return nil, na("GORM uses database/sql connections (see the driver results)")
 }
 func (d *Gorm) T2(variant string, ids []int) (int64, error) {
 	if variant != "param" {
@@ -244,8 +287,8 @@ func (d *Gorm) T2(variant string, ids []int) (int64, error) {
 	return s, nil
 }
 func (d *Gorm) T3(variant string) (int64, error) {
-	if strings.HasPrefix(variant, "binary") {
-		return 0, na("measured on the text protocol")
+	if ok, why := fwFormat(d.IsPG(), strings.HasPrefix(variant, "binary")); !ok {
+		return 0, na(why)
 	}
 	var s int64
 	if strings.Contains(variant, "streamed") {
@@ -272,8 +315,8 @@ func (d *Gorm) T3(variant string) (int64, error) {
 	return s, nil
 }
 func (d *Gorm) T4(variant string) (int64, int, error) {
-	if strings.HasSuffix(variant, "binary") {
-		return 0, 0, na("measured on the text protocol")
+	if ok, why := fwFormat(d.IsPG(), strings.HasSuffix(variant, "binary")); !ok {
+		return 0, 0, na(why)
 	}
 	var nn, isum, slen int64
 	if strings.HasPrefix(variant, "int") {

@@ -21,7 +21,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
- * Phase 3 runner: Java frameworks on MySQL Connector/J (the driver measured in Phase 1 as java-connector-j).
+ * Phase 3 runner: Java frameworks on MySQL Connector/J (the driver measured in Phase 1 as java-connector-j), and on
+ * PostgreSQL (DB_KIND=pg, SPEC-PG.md) on pgjdbc (java-pgjdbc). PostgreSQL streaming: pgjdbc reads a result in chunks only
+ * inside a transaction with a positive fetch size (1,000), so streamed reads run in a transaction there; Connector/J
+ * streams with fetch size Integer.MIN_VALUE.
  *   hibernate     Hibernate ORM (native API): entities, Session / StatelessSession, HQL
  *   jooq          jOOQ DSL without code generation (plain SQL names)
  *   jdbctemplate  Spring JdbcTemplate
@@ -62,6 +65,7 @@ public class Fw {
     }
     static long docBytes(List<Object> vals) { long n = 0; for (Object o : vals) n += o instanceof String s ? s.length() : ((byte[]) o).length; return n; }
     static String rowB(int i) { return (i % 10 == 0 ? "o'k-" : "name-") + i; }
+    static int streamFetch() { return pg ? 1000 : Integer.MIN_VALUE; }
 
     // ------------------------------------------------------------ Hibernate
     static class Hib implements Impl {
@@ -74,7 +78,7 @@ public class Fw {
                 .addAnnotatedClass(Entities.TInt.class).addAnnotatedClass(Entities.TBlob.class).addAnnotatedClass(Entities.TBulk.class)
                 .addAnnotatedClass(WideInt.class).addAnnotatedClass(WideMix.class)
                 .setProperty("hibernate.connection.provider_class", NonPooled.class.getName())
-                .setProperty("hibernate.dialect", "org.hibernate.dialect.MySQLDialect")
+                .setProperty("hibernate.dialect", pg ? "org.hibernate.dialect.PostgreSQLDialect" : "org.hibernate.dialect.MySQLDialect")
                 .setProperty("hibernate.boot.allow_jdbc_metadata_access", "false")
                 .setProperty("hibernate.hbm2ddl.auto", "none")
                 .setProperty("hibernate.connection.handling_mode", "DELAYED_ACQUISITION_AND_HOLD");   // one connection per session
@@ -102,9 +106,11 @@ public class Fw {
         public long t3(boolean streamed) {
             long sum = 0;
             if (streamed || TUNED) {
+                org.hibernate.Transaction tx = pg ? (TUNED ? ss.beginTransaction() : s.beginTransaction()) : null;
                 var q = (TUNED ? ss.createSelectionQuery("from TInt", Entities.TInt.class) : s.createSelectionQuery("from TInt", Entities.TInt.class))
-                    .setFetchSize(Integer.MIN_VALUE);
+                    .setFetchSize(streamFetch());
                 try (var st = q.getResultStream()) { sum = st.mapToLong(e -> e.v).sum(); }
+                if (tx != null) tx.commit();
             } else for (Entities.TInt e : s.createSelectionQuery("from TInt", Entities.TInt.class).getResultList()) sum += e.v;
             s.clear();
             return sum;
@@ -146,10 +152,10 @@ public class Fw {
         Connection c; DSLContext ctx;
         public String name() { return "java-jooq"; }
         public String lib() { return "jOOQ " + org.jooq.Constants.FULL_VERSION + " on " + Runner.lib; }
-        public void open(String tls) throws Exception { c = Runner.connect(tls, false); ctx = using(c, SQLDialect.MYSQL); }
+        public void open(String tls) throws Exception { c = Runner.connect(tls, false); ctx = using(c, pg ? SQLDialect.POSTGRES : SQLDialect.MYSQL); }
         public void close() throws Exception { c.close(); }
         public Connection jdbc() { return c; }
-        public String t1(String tls, boolean sock, int n) { throw new NA("jOOQ uses the driver's connections (see java-connector-j)"); }
+        public String t1(String tls, boolean sock, int n) { throw new NA("jOOQ uses the driver's connections (see " + (pg ? "java-pgjdbc" : "java-connector-j") + ")"); }
         public long t2() {
             long sum = 0;
             if (TUNED) {   // query built once, statement kept open, rebound per call
@@ -164,7 +170,9 @@ public class Fw {
             long sum = 0;
             var q = ctx.select(field(DSL.name("v"), Integer.class)).from(table(DSL.name("t_int")));
             if (streamed || TUNED) {
-                try (Cursor<Record1<Integer>> cur = q.fetchSize(Integer.MIN_VALUE).fetchLazy()) { for (Record1<Integer> r : cur) sum += r.value1(); }
+                try { if (pg) c.setAutoCommit(false); } catch (SQLException e) { throw new RuntimeException(e); }
+                try (Cursor<Record1<Integer>> cur = q.fetchSize(streamFetch()).fetchLazy()) { for (Record1<Integer> r : cur) sum += r.value1(); }
+                try { if (pg) { c.commit(); c.setAutoCommit(true); } } catch (SQLException e) { throw new RuntimeException(e); }
             } else for (Record1<Integer> r : q.fetch()) sum += r.value1();
             return sum;
         }
@@ -205,19 +213,24 @@ public class Fw {
         public String lib() { return "Spring JDBC " + org.springframework.core.SpringVersion.getVersion() + " on " + Runner.lib; }
         public void open(String tls) throws Exception {
             c = Runner.connect(tls, false); jt = new JdbcTemplate(new SingleConnectionDataSource(c, true));
-            if (TUNED) jt.setFetchSize(Integer.MIN_VALUE);   // Connector/J row streaming for every query
+            if (TUNED && !pg) jt.setFetchSize(Integer.MIN_VALUE);   // Connector/J row streaming for every query (pgjdbc: only in transactions, see t3)
         }
         public void close() throws Exception { c.close(); }
         public Connection jdbc() { return c; }
-        public String t1(String tls, boolean sock, int n) { throw new NA("JdbcTemplate uses a DataSource's connections (see java-connector-j)"); }
+        public String t1(String tls, boolean sock, int n) { throw new NA("JdbcTemplate uses a DataSource's connections (see " + (pg ? "java-pgjdbc" : "java-connector-j") + ")"); }
         public long t2() {
             long sum = 0;
             for (int id : ids) sum += jt.queryForObject("SELECT v FROM t_int WHERE id = ?", Integer.class, id);
             return sum;
         }
-        public long t3(boolean streamed) {
+        public long t3(boolean streamed) throws SQLException {
             long[] sum = {0};
-            if (streamed || TUNED) {
+            if (pg && (streamed || TUNED)) {   // pgjdbc: chunked reads need a transaction and a positive fetch size
+                c.setAutoCommit(false);
+                JdbcTemplate t = new JdbcTemplate(jt.getDataSource()); t.setFetchSize(1000);
+                t.query("SELECT v FROM t_int", (ResultSet rs) -> { sum[0] += rs.getInt(1); });
+                c.commit(); c.setAutoCommit(true);
+            } else if (streamed || TUNED) {
                 JdbcTemplate t = streamed && !TUNED ? streaming() : jt;
                 t.query("SELECT v FROM t_int", (ResultSet rs) -> { sum[0] += rs.getInt(1); });   // RowCallbackHandler
             } else for (Integer v : jt.queryForList("SELECT v FROM t_int", Integer.class)) sum[0] += v;
@@ -236,7 +249,7 @@ public class Fw {
             for (int i = 2; i <= n; i++) {
                 Object x = switch (md.getColumnType(i)) {
                     case Types.INTEGER, Types.TINYINT, Types.SMALLINT, Types.BIGINT -> rs.getLong(i);
-                    case Types.DECIMAL -> rs.getBigDecimal(i);
+                    case Types.DECIMAL, Types.NUMERIC -> rs.getBigDecimal(i);
                     case Types.DOUBLE -> rs.getDouble(i);
                     case Types.DATE -> rs.getObject(i, java.time.LocalDate.class);
                     case Types.TIMESTAMP -> rs.getObject(i, java.time.LocalDateTime.class);
@@ -283,12 +296,15 @@ public class Fw {
     }
 
     static void run(long rssStart) throws Exception {
-        driverName = "connector-j"; mariadb = false;
-        drv = new com.mysql.cj.jdbc.Driver();
-        lib = "MySQL Connector/J " + drv.getMajorVersion() + "." + drv.getMinorVersion();
+        pg = "pg".equals(System.getenv("DB_KIND")); mariadb = false;
+        driverName = pg ? "pgjdbc" : "connector-j";
+        drv = pg ? new org.postgresql.Driver() : new com.mysql.cj.jdbc.Driver();
+        lib = (pg ? "PostgreSQL JDBC " : "MySQL Connector/J ") + drv.getMajorVersion() + "." + drv.getMinorVersion();
         Impl D = switch (fw) { case "hibernate" -> new Hib(); case "jooq" -> new Jooq(); default -> new Tmpl(); };
-        if (test.equals("T1") && (variant.contains("resume") || variant.contains("@") || variant.equals("socket")))
-            throw new NA("frameworks are measured on tcp, tls and tls-verify (Connector/J has no Unix socket)");
+        if (test.equals("T1") && (variant.contains("resume") || variant.contains("@") || variant.equals("socket") || variant.equals("tls-direct")
+                || env("DB_USER", "").equals("bench_trust")))
+            throw new NA("frameworks are measured on tcp, tls and tls-verify (Connector/J and pgjdbc have no Unix socket)");
+        if (test.equals("T6") && variant.equals("copy")) throw new NA("COPY is a driver API (see java-pgjdbc)");
         if (test.equals("T2") && !variant.equals("param")) throw new NA("frameworks bind parameters themselves (variant: param)");
         if ((test.equals("T3") || test.equals("T4")) && variant.contains("binary")) throw new NA("measured on the text protocol");
         String tls = env("DB_TLS", "off");
@@ -309,7 +325,7 @@ public class Fw {
         if (test.equals("T2")) ids = Files.readAllLines(Path.of(env("DATA_DIR", "/root/bench/data"), "ids_200k.txt")).stream().mapToInt(Integer::parseInt).toArray();
         long[] ops = {0};
         Step step = () -> switch (test) {
-            case "T1" -> { int n = t1tls.equals("off") ? 5000 : 1000; ops[0] = n; yield D.t1(t1tls, false, n); }
+            case "T1" -> { int n = pg || !t1tls.equals("off") ? 1000 : 5000; ops[0] = n; yield D.t1(t1tls, false, n); }   // PostgreSQL: SCRAM ~2 ms
             case "T2" -> { ops[0] = ids.length; yield Long.toString(D.t2()); }
             case "T3" -> { ops[0] = 1000000; yield Long.toString(D.t3(variant.contains("streamed"))); }
             case "T4" -> { long[] x = D.t4(variant.startsWith("int")); ops[0] = x[1] * 100; yield Long.toString(x[0]); }

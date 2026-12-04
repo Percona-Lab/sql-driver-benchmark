@@ -47,3 +47,16 @@ d = os.path.join(os.path.dirname(__file__), "prisma")
 os.makedirs(d, exist_ok=True)
 open(os.path.join(d, "schema.prisma"), "w").write(schema)
 print("generated prisma/schema.prisma")
+
+# PostgreSQL (SPEC-PG.md): same models, PostgreSQL column types, client generated into prisma-client-pg
+PGMIX = ["Int", "BigInt", "Decimal @db.Decimal(15, 2)", "Float @db.DoublePrecision", "String @db.VarChar(32)", "DateTime @db.Timestamp(6)",
+         "DateTime @db.Date", "Int @db.SmallInt", "String? @db.VarChar(255)", "Int?"]
+pg = (schema.replace('output   = "../prisma-client"', 'output   = "../prisma-client-pg"').replace('provider = "mysql"', 'provider = "postgresql"')
+      .replace("doc        String @db.LongText", "doc        String")
+      .replace("doc_bin    Bytes  @db.LongBlob", "doc_bin    Bytes")
+      .replace("c  Float  @db.Double", "c  Float  @db.DoublePrecision"))
+pg = pg[:pg.index("model WideInt")] + wide("WideInt", "t_wide_int", ["Int"] * 100) + "\n" + wide("WideMix", "t_wide_mix", [PGMIX[(k - 1) % 10] for k in range(1, 101)])
+d = os.path.join(os.path.dirname(__file__), "prisma-pg")
+os.makedirs(d, exist_ok=True)
+open(os.path.join(d, "schema.prisma"), "w").write(pg)
+print("generated prisma-pg/schema.prisma")

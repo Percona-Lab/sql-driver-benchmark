@@ -1,6 +1,9 @@
 // Phase 3: .NET frameworks on MySqlConnector (the driver measured as dotnet-mysqlconnector).
 //   dapper  Dapper micro-ORM over MySqlConnection
 //   efcore  EF Core 9 with Pomelo.EntityFrameworkCore.MySql (MySqlConnector underneath)
+// PostgreSQL build (PG defined, stacks/dotnet-pg, SPEC-PG.md): Dapper over NpgsqlConnection, EF Core with
+// Npgsql.EntityFrameworkCore.PostgreSQL (dotnet-npgsql underneath). Npgsql reads results in binary format only, so the
+// PostgreSQL framework cells are the binary variants of T3/T4.
 // default = the idiom most code uses; tuned = framework performance options (no-tracking, compiled queries, streaming).
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -29,9 +32,14 @@ public class BenchCtx : DbContext
     public DbSet<WideMix> WideMixes => Set<WideMix>();
     public DbSet<TBlob> TBlobs => Set<TBlob>();
     public DbSet<TBulk> TBulks => Set<TBulk>();
+#if PG
+    protected override void OnConfiguring(DbContextOptionsBuilder o) =>
+        o.UseNpgsql(cs, n => { if (tuned) n.MaxBatchSize(1000); });
+#else
     protected override void OnConfiguring(DbContextOptionsBuilder o) =>
         o.UseMySql(cs, maria ? ServerVersion.Parse("12.3.4-mariadb") : ServerVersion.Parse("9.7.2-mysql"),   // fixed version: no detection round trip
             m => { if (tuned) m.MaxBatchSize(1000); });
+#endif
 }
 
 static partial class P
@@ -44,7 +52,7 @@ static partial class P
         {
             if (v == null) continue;
             acc[0]++;
-            switch (v) { case int i: acc[1] += i; break; case long l: acc[1] += l; break; case sbyte b: acc[1] += b; break; case string s: acc[2] += s.Length; break; }
+            switch (v) { case int i: acc[1] += i; break; case long l: acc[1] += l; break; case sbyte b: acc[1] += b; break; case short h: acc[1] += h; break; case string s: acc[2] += s.Length; break; }
         }
         return acc;
     }
@@ -61,12 +69,20 @@ static partial class P
         string name = fw == "dapper" ? "dotnet-dapper" : "dotnet-efcore";
         string libv = fw == "dapper"
             ? $"Dapper {typeof(SqlMapper).Assembly.GetName().Version} on {Lib}"
+#if PG
+            : $"EF Core {typeof(DbContext).Assembly.GetName().Version} + Npgsql provider {typeof(NpgsqlDbContextOptionsBuilderExtensions).Assembly.GetName().Version} on {Lib}";
+#else
             : $"EF Core {typeof(DbContext).Assembly.GetName().Version} + Pomelo {typeof(MySqlDbContextOptionsBuilderExtensions).Assembly.GetName().Version} on {Lib}";
+#endif
         try
         {
             if (test == "T1") throw new NA("frameworks use the driver's connections (see dotnet-mysqlconnector)");
             if (test == "T2" && variant != "param") throw new NA("frameworks bind parameters themselves (variant: param)");
+#if PG
+            if ((test == "T3" || test == "T4") && variant.Contains("text")) throw new NA("Npgsql reads results in binary format only");
+#else
             if ((test == "T3" || test == "T4") && variant.Contains("binary")) throw new NA("measured on the text protocol");
+#endif
             if (test == "T6" && variant != "batch") throw new NA("frameworks insert through their own API (the batch variant)");
             var meta = new Dictionary<string, object> { ["stack"] = name, ["lib"] = libv, ["test"] = test, ["variant"] = variant, ["config"] = config, ["server"] = server };
             var recs = new List<Dictionary<string, object>>();
@@ -74,7 +90,7 @@ static partial class P
 
             // connection: Dapper uses it directly; EF Core gets the connection string (pooling off, same TLS settings)
             using var conn = Connect(Env("DB_TLS", "off"));
-            string cs = conn.ConnectionString + ";Password=" + Env("DB_PASS", "bench");
+            string cs = conn.ConnectionString + (Env("DB_PASS") != "" ? ";Password=" + Env("DB_PASS") : "");
             BenchCtx NewCtx() => new BenchCtx(cs, maria, tuned);
             using var ctx = NewCtx();
             if (fw == "efcore") ctx.Database.OpenConnection();   // keep one connection for the context's lifetime

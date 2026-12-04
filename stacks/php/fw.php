@@ -3,6 +3,9 @@
 //   dbal      Doctrine DBAL 4 (query builder / Connection API)
 //   doctrine  Doctrine ORM 3 (entities, EntityManager, DQL)
 //   eloquent  Laravel Eloquent (illuminate/database standalone)
+// PostgreSQL (DB_KIND=pg, SPEC-PG.md): the same frameworks on PDO_pgsql (php-pdo-pgsql): DBAL/ORM driver pdo_pgsql,
+// Eloquent driver pgsql. DBAL streamed reads are n/a there (PDO_pgsql streams only with a per-statement option DBAL
+// does not pass); the ORM's toIterable() and Eloquent's cursor() iterate as on MySQL.
 // default = the idiom most code uses; tuned = the framework's lighter path (plain arrays / query builder instead of entities).
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 $rssStart = (function () { foreach (file("/proc/self/status") as $l) if (str_starts_with($l, "VmRSS:")) return (int)preg_split('/\s+/', $l)[1]; })();
@@ -17,7 +20,9 @@ function E($k, $d = null) { $v = getenv($k); return $v === false || $v === "" ? 
 
 // ------------------------------------------------------------------ harness (as runner.php)
 function statusKb($key) { foreach (file("/proc/self/status") as $l) if (str_starts_with($l, $key)) return (int)preg_split('/\s+/', $l)[1]; return -1; }
-function srvTicks() { $pid = getenv("MYSQLD_PID"); if (!$pid) return -1; $s = @file_get_contents("/proc/$pid/stat"); if ($s === false) return -1;
+function srvTicks() {
+    if ($cg = getenv("SRV_CPU_FILE")) { $s = @file_get_contents($cg); return $s === false ? -1 : intdiv((int)preg_split('/\s+/', $s)[1], 10000); }
+    $pid = getenv("MYSQLD_PID"); if (!$pid) return -1; $s = @file_get_contents("/proc/$pid/stat"); if ($s === false) return -1;
     $f = explode(" ", substr($s, strrpos($s, ")") + 2)); return (int)$f[11] + (int)$f[12]; }
 $CTL = $ACK = null;
 function perfOpen() { global $CTL, $ACK; if (getenv("PERF_CTL") && getenv("PERF_ACK")) { $CTL = fopen(getenv("PERF_CTL"), "w"); $ACK = fopen(getenv("PERF_ACK"), "r"); } }
@@ -47,6 +52,8 @@ function touchRow($vals, $intTable, &$acc) {   // $vals: values in column order 
 }
 function touchDoc($v) { if (is_resource($v)) $v = stream_get_contents($v); $n = strlen($v); $c = $n; for ($i = 0; $i < $n; $i += 64) $c += ord($v[$i]); return [$c, $n]; }
 function rowB($i) { return ($i % 10 === 0 ? "o'k-" : "name-") . $i; }
+$PG = getenv("DB_KIND") === "pg";
+const PG_SSLMODE = ["off" => "disable", "on" => "require", "verify" => "verify-full"];
 function pdoOpts($tls) {
     $M = class_exists("Pdo\\Mysql") ? "Pdo\\Mysql::" : "PDO::MYSQL_"; $o = [];
     if ($tls !== "off") { $o[constant($M . "ATTR_SSL_CA")] = E("DB_CA"); $o[constant($M . "ATTR_SSL_VERIFY_SERVER_CERT")] = $tls === "verify"; }
@@ -56,10 +63,14 @@ function pdoOpts($tls) {
 // ------------------------------------------------------------------ Doctrine DBAL
 class Dbal {
     public $name = "php-dbal", $c;
-    function lib() { return "Doctrine DBAL " . \Composer\InstalledVersions::getPrettyVersion("doctrine/dbal") . " on PDO_MySQL"; }
+    function lib() { global $PG; return "Doctrine DBAL " . \Composer\InstalledVersions::getPrettyVersion("doctrine/dbal") . ($PG ? " on PDO_pgsql" : " on PDO_MySQL"); }
     function open($tls) {
-        $this->c = \Doctrine\DBAL\DriverManager::getConnection(["driver" => "pdo_mysql", "host" => E("DB_HOST", "127.0.0.1"), "port" => (int)E("DB_PORT", "3306"),
-            "user" => E("DB_USER", "bench"), "password" => E("DB_PASS", "bench"), "dbname" => E("DB_NAME", "bench"), "driverOptions" => pdoOpts($tls)]);
+        global $PG;
+        $p = $PG ? ["driver" => "pdo_pgsql", "host" => E("DB_HOST", "127.0.0.1"), "port" => (int)E("DB_PORT", "5432"), "user" => E("DB_USER", "bench"),
+                    "password" => E("DB_PASS", "bench"), "dbname" => E("DB_NAME", "bench"), "sslmode" => PG_SSLMODE[$tls]] + ($tls === "verify" ? ["sslrootcert" => E("DB_CA")] : [])
+                 : ["driver" => "pdo_mysql", "host" => E("DB_HOST", "127.0.0.1"), "port" => (int)E("DB_PORT", "3306"),
+                    "user" => E("DB_USER", "bench"), "password" => E("DB_PASS", "bench"), "dbname" => E("DB_NAME", "bench"), "driverOptions" => pdoOpts($tls)];
+        $this->c = \Doctrine\DBAL\DriverManager::getConnection($p);
         $this->c->executeQuery("SELECT 1");
     }
     function raw($sql) { return $this->c->fetchAllNumeric($sql); }
@@ -71,6 +82,8 @@ class Dbal {
     }
     function t3($streamed) {
         global $TUNED; $s = 0;
+        global $PG;
+        if ($streamed && $PG) throw new NA("PDO_pgsql streams only with a per-statement option (PDO::ATTR_PREFETCH) that DBAL does not pass");
         if ($streamed) { $this->buffered(false); foreach ($this->c->executeQuery("SELECT v FROM t_int")->iterateNumeric() as $r) $s += $r[0]; $this->buffered(true); }
         elseif ($TUNED) foreach ($this->c->fetchFirstColumn("SELECT v FROM t_int") as $v) $s += $v;
         else foreach ($this->c->fetchAllAssociative("SELECT v FROM t_int") as $r) $s += $r["v"];
@@ -101,7 +114,7 @@ class Dbal {
 // ------------------------------------------------------------------ Doctrine ORM
 class Doctrine extends Dbal {
     public $name = "php-doctrine-orm", $em;
-    function lib() { return "Doctrine ORM " . \Composer\InstalledVersions::getPrettyVersion("doctrine/orm") . " on PDO_MySQL"; }
+    function lib() { global $PG; return "Doctrine ORM " . \Composer\InstalledVersions::getPrettyVersion("doctrine/orm") . ($PG ? " on PDO_pgsql" : " on PDO_MySQL"); }
     function open($tls) {
         parent::open($tls);
         $cache = new \Symfony\Component\Cache\Adapter\ArrayAdapter();
@@ -145,10 +158,13 @@ class Doctrine extends Dbal {
 // ------------------------------------------------------------------ Eloquent
 class Eloquent {
     public $name = "php-eloquent", $db;
-    function lib() { return "Eloquent (illuminate/database " . \Composer\InstalledVersions::getPrettyVersion("illuminate/database") . ") on PDO_MySQL"; }
+    function lib() { global $PG; return "Eloquent (illuminate/database " . \Composer\InstalledVersions::getPrettyVersion("illuminate/database") . ")" . ($PG ? " on PDO_pgsql" : " on PDO_MySQL"); }
     function open($tls) {
+        global $PG;
         $cap = new \Illuminate\Database\Capsule\Manager();
-        $cap->addConnection(["driver" => "mysql", "host" => E("DB_HOST", "127.0.0.1"), "port" => E("DB_PORT", "3306"), "database" => E("DB_NAME", "bench"),
+        if ($PG) $cap->addConnection(["driver" => "pgsql", "host" => E("DB_HOST", "127.0.0.1"), "port" => E("DB_PORT", "5432"), "database" => E("DB_NAME", "bench"),
+            "username" => E("DB_USER", "bench"), "password" => E("DB_PASS", "bench"), "charset" => "utf8", "sslmode" => PG_SSLMODE[$tls]] + ($tls === "verify" ? ["sslrootcert" => E("DB_CA")] : []));
+        else $cap->addConnection(["driver" => "mysql", "host" => E("DB_HOST", "127.0.0.1"), "port" => E("DB_PORT", "3306"), "database" => E("DB_NAME", "bench"),
             "username" => E("DB_USER", "bench"), "password" => E("DB_PASS", "bench"), "charset" => "utf8mb4", "collation" => "utf8mb4_0900_ai_ci", "options" => pdoOpts($tls)]);
         $cap->setAsGlobal(); $cap->bootEloquent();
         $this->db = $cap->getConnection(); $this->db->select("SELECT 1");
@@ -191,11 +207,16 @@ function main() {
     $D = ["dbal" => fn() => new Dbal(), "doctrine" => fn() => new Doctrine(), "eloquent" => fn() => new Eloquent()][$A["fw"]]();
     $meta = ["stack" => $D->name, "lib" => $D->lib(), "test" => $A["test"], "variant" => $V, "config" => $A["config"], "server" => $A["server"]];
     $write = function ($iters) use (&$meta, $A) { $s = json_encode($meta + ["iters" => $iters]); if ($A["out"]) file_put_contents($A["out"], $s); else echo $s, "\n"; };
-    $cipher = function () use ($D) { $r = $D->raw("SHOW SESSION STATUS LIKE 'Ssl_cipher'"); return $r && $r[0][1] ? $r[0][1] : "none"; };
-    if ($A["test"] === "T1") throw new NA("frameworks use the driver's connections (see php-pdo-mysql)");
+    $cipher = function () use ($D) {
+        global $PG;
+        $r = $D->raw($PG ? "SELECT 'Ssl_cipher', coalesce((SELECT cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl), '')" : "SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+        return $r && $r[0][1] ? $r[0][1] : "none";
+    };
+    if ($A["test"] === "T1") throw new NA("frameworks use the driver's connections (see " . ($GLOBALS["PG"] ? "php-pdo-pgsql" : "php-pdo-mysql") . ")");
     if ($A["test"] === "T2" && $V !== "param") throw new NA("frameworks bind parameters themselves (variant: param)");
     if (($A["test"] === "T3" || $A["test"] === "T4") && str_contains($V, "binary")) throw new NA("measured on the text protocol");
     if ($A["test"] === "T6" && $V === "sqltext") throw new NA("app-built SQL text is the driver test");
+    if ($A["test"] === "T6" && $V === "copy") throw new NA("COPY is a driver API (see php-pdo-pgsql)");
     if ($A["test"] === "T0") {
         perfOpen(); $m = new Meter(); $m->begin(); $D->open(E("DB_TLS", "off")); $D->raw("SELECT 1"); $r = $m->end(1);
         $meta += ["tls" => $cipher(), "ops_per_iter" => 1, "warmup" => 0, "rss_start_kb" => $rssStart]; $write([$r]); return;
@@ -218,7 +239,7 @@ function main() {
         if ($A["test"] === "T6") $D->raw("TRUNCATE TABLE t_bulk");
         if ($i < $A["warmup"]) { $fn(); continue; }
         $m = new Meter(); $m->begin(); $ck = $fn(); $r = $m->end($ck);
-        if ($A["test"] === "T6") { $x = $D->raw("SELECT COUNT(*), SUM(a), SUM(CHAR_LENGTH(b)) FROM t_bulk")[0]; $r["checksum"] = implode(":", array_map(fn($v) => (string)(int)$v, $x)); }
+        if ($A["test"] === "T6") { $x = $D->raw("SELECT COUNT(*) AS n, SUM(a) AS sa, SUM(CHAR_LENGTH(b)) AS sb FROM t_bulk")[0]; $r["checksum"] = implode(":", array_map(fn($v) => (string)(int)$v, $x)); }
         $iters[] = $r;
     }
     $meta += ["ops_per_iter" => $ops, "warmup" => (int)$A["warmup"]]; $write($iters);

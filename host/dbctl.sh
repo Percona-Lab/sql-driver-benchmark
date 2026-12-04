@@ -9,7 +9,7 @@ pgverify() {  # $1 = major version
   local got; got=$(sudo -u postgres psql -p "$2" -XAtc "SELECT current_setting('shared_buffers')||','||current_setting('synchronous_commit')||','||current_setting('wal_level')||','||current_setting('ssl')||','||current_setting('ssl_cert_file')||','||split_part(current_setting('server_version'),'.',1)")
   [ "$got" = "16GB,off,minimal,on,/etc/dbbench/tls/server-cert.pem,$1" ] || { echo "CONFIG CHECK FAILED: $got" >&2; exit 2; }
 }
-stopall() { systemctl stop mysql mariadb-bench postgresql@18-main postgresql@19-main; }
+stopall() { systemctl stop mysql mariadb-bench postgresql@18-main postgresql@19-main 2>/dev/null || true; }   # units that do not exist are skipped
 case "$1" in
   start)
     if [ "$2" = pg18 ] || [ "$2" = pg19 ]; then

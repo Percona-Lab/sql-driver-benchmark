@@ -101,10 +101,16 @@ func run(rssStart int64) error {
 	switch fDriver {
 	case "go-sql-driver":
 		d = &SQLDriver{tuned: fConfig == "tuned"}
-	case "sqlx":
-		d = &Sqlx{SQLDriver: SQLDriver{tuned: fConfig == "tuned"}}
-	case "gorm":
-		d = &Gorm{SQLDriver: SQLDriver{tuned: fConfig == "tuned"}}
+	case "sqlx", "gorm":
+		var b dbBase = &SQLDriver{tuned: fConfig == "tuned"}
+		if envRaw("DB_KIND") == "pg" {
+			b = &PGSQL{name: "pgx-stdlib", tuned: fConfig == "tuned"}
+		}
+		if fDriver == "sqlx" {
+			d = &Sqlx{dbBase: b}
+		} else {
+			d = &Gorm{dbBase: b}
+		}
 	case "pgx":
 		if fConfig != "default" {
 			return na("pgx options are covered by the explicit variants (query exec modes)")
