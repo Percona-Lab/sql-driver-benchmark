@@ -20,6 +20,21 @@ BASE = {"py-sqlalchemy-core": "py-mysqlclient", "py-sqlalchemy-orm": "py-mysqlcl
         "php-dbal": "php-pdo-mysql", "php-doctrine-orm": "php-pdo-mysql", "php-eloquent": "php-pdo-mysql",
         "rb-sequel": "rb-mysql2", "rb-activerecord": "rb-mysql2",
         "rust-seaorm": "rust-sqlx", "rust-diesel": "c-libmysqlclient"}
+# PostgreSQL (SPEC-PG.md section 5): framework -> its PostgreSQL driver stack
+BASE_PG = {"py-sqlalchemy-core": "py-psycopg", "py-sqlalchemy-orm": "py-psycopg", "py-django-orm": "py-psycopg",
+           "java-jdbctemplate": "java-pgjdbc", "java-jooq": "java-pgjdbc", "java-hibernate": "java-pgjdbc",
+           "go-sqlx": "go-pgx-stdlib", "go-gorm": "go-pgx-stdlib",
+           "node-knex": "node-pg", "node-drizzle": "node-pg", "node-sequelize": "node-pg", "node-typeorm": "node-pg", "node-prisma": "node-pg",
+           "dotnet-dapper": "dotnet-npgsql", "dotnet-efcore": "dotnet-npgsql",
+           "php-dbal": "php-pdo-pgsql", "php-doctrine-orm": "php-pdo-pgsql", "php-eloquent": "php-pdo-pgsql",
+           "rb-sequel": "rb-pg", "rb-activerecord": "rb-pg",
+           "rust-seaorm": "rust-sqlx", "rust-diesel": "c-libpq"}
+
+
+def base_of(fw, srv):
+    return (BASE_PG if srv.startswith("pg") else BASE)[fw]
+
+
 # (framework, test) -> driver variants to try when the driver has no result for the framework's variant
 FALLBACK = {("rb-sequel", "T2"): ["literal"], ("rb-activerecord", "T2"): ["literal"],
             ("rust-diesel", "T2"): ["prepared"], ("rust-seaorm", "T2"): ["prepared"]}
@@ -35,7 +50,7 @@ def load(path):
 
 
 def base_row(rows, srv, fw, test, variant, config):
-    drv = BASE[fw]
+    drv = base_of(fw, srv)
     cands = [variant] if test != "T6" else ["multiparam", "sqltext"]
     cands += FALLBACK.get((fw, test), [])
     for v in cands:
@@ -55,7 +70,7 @@ def compute(rows, srv):
                 if not f:
                     continue
                 b = base_row(rows, srv, fw, test, f["variant"], cfg)
-                out.append({"server": srv, "framework": fw, "driver": BASE[fw], "test": test, "variant": f["variant"], "config": cfg,
+                out.append({"server": srv, "framework": fw, "driver": base_of(fw, srv), "test": test, "variant": f["variant"], "config": cfg,
                             "fw": f["cpu_ns_op"] / DIV[test], "base": b["cpu_ns_op"] / DIV[test] if b else None,
                             "base_variant": b["variant"] if b else None, "base_config": b["config"] if b else None,
                             "ratio": f["cpu_ns_op"] / b["cpu_ns_op"] if b else None})

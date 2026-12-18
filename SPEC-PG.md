@@ -49,7 +49,7 @@ options only) are those of the MySQL benchmark.
 | Ruby | pg gem 1.7, built from source against libpq 19 (`rb-pg`; the precompiled gem bundles its own libpq 18) |
 | .NET | Npgsql 10.0.4 (`dotnet-npgsql`; 10.x is the newest whose EF Core provider runs on .NET 10 LTS) |
 | Rust | postgres crate 0.19 (`rust-postgres`), sqlx 0.9 PostgreSQL driver (`rust-sqlx`, same library as on MySQL) |
-| Tier 3 | asyncpg (`py-asyncpg`), psycopg async (`py-psycopg-async`), tokio-postgres (`rust-tokio-postgres`), r2dbc-postgresql (`java-r2dbc-postgresql`), DBD::Pg (`perl-dbd-pg`), psqlODBC (`odbc-psqlodbc`) |
+| Tier 3 | asyncpg (`py-asyncpg`), psycopg async (`py-psycopg-async`), tokio-postgres (`rust-tokio-postgres`), r2dbc-postgresql (`java-r2dbc-postgresql`), DBD::Pg 3.21 (`perl-dbd-pg`), psqlODBC (`odbc-psqlodbc`) |
 
 Driver-specific choices are listed at the top of each runner (stacks/*/pg.*): which call each variant uses, what is
 n/a and why. jsonb: drivers that parse jsonb into objects by default are given their text decoder for T5 (the touch
@@ -74,3 +74,10 @@ driver for the framework-tax comparison:
 Streaming reads that MySQL drivers do with a single option need a transaction and a fetch size with pgjdbc (the Java
 frameworks' streamed reads run in a transaction) and a cursor in Sequel (`use_cursor`; `stream` needs sequel_pg).
 COPY is a driver API: frameworks are measured on their bulk-insert path (T6 batch) as on MySQL.
+
+## 6. Run notes
+
+Timed runs 2026-12-04 → 2026-12-13, profiling pass (PG 18, one process per cell, `perf record` as for MySQL) 2026-12-14.
+Ubuntu's unattended upgrades restarted PostgreSQL once during the run (the cells it interrupted were rerun) and applied
+patch releases of glibc, PHP and the .NET runtime; they were disabled on the host afterwards. Validation and the runner
+fixes it led to: [reports/validation.md](reports/validation.md#postgresql).

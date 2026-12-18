@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="1126" onload="init(evt)" viewBox="0 0 1200 1126" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="1126" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">py-psycopg/T3-binary-buffered-default (PostgreSQL 18, default; sampled CPU cycles)</text><text id="details" fill="rgb(0,0,0)" x="10" y="1109.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="1109.00"> </text><svg id="frames" x="10" width="1180" total_samples="4775856214"><g><title>__pyx_pw_9psycopg_c_8_psycopg_11Transformer_19load_row{_psycopg.cpython-314-x86_64-linux-gnu.so} (42,443,378 cycles, 0.89%)</title><rect x="0.1886%" y="997" width="0.8887%" height="15" fill="rgb(227,0,7)" fg:x="9007950" fg:w="42443378"/><text x="0.4386%" y="1007.50"></text></g><g><title>Py_XDECREF{inlined} (32,143,513 cycles, 0.67%)</title><rect x="0.4043%" y="981" width="0.6730%" height="15" fill="rgb(217,0,24)" fg:x="19307815" fg:w="32143513"/><text x="0.6543%" y="991.50"></text></g><g><title>Py_DECREF{inlined} (28,278,695 cycles, 0.59%)</title><rect x="0.4852%" y="965" width="0.5921%" height="15" fill="rgb(221,193,54)" fg:x="23172633" fg:w="28278695"/><text x="0.7352%" y="975.50"></text></g><g><title>[unknown]{unknown} (51,848,626 cycles, 1.09%)</title><rect x="0.1886%" y="1029" width="1.0856%" height="15" fill="rgb(248,212,6)" fg:x="9007950" fg:w="51848626"/><text x="0.4386%" y="1039.50"></text></g><g><title>[unknown]{unknown} (51,848,626 cycles, 1.09%)</title><rect x="0.1886%" y="1013" width="1.0856%" height="15" fill="rgb(208,68,35)" fg:x="9007950" fg:w="51848626"/><text x="0.4386%" y="1023.50"></text></g><g><title>_PyFreeList_Pop{inlined} (13,398,199 cycles, 0.28%)</title><rect x="2.0790%" y="981" width="0.2805%" height="15" fill="rgb(232,128,0)" fg:x="99289956" fg:w="13398199"/><text x="2.3290%" y="991.50"></text></g><g><title>_PyFreeList_PopNoStats{inlined} (13,398,199 cycles, 0.28%)</title><rect x="2.0790%" y="965" width="0.2805%" height="15" fill="rgb(207,160,47)" fg:x="99289956" fg:w="13398199"/><text x="2.3290%" y="975.50"></text></g><g><title>__pyx_f_9psycopg_c_8_psycopg_16Int4BinaryLoader_cload{_psycopg.cpython-314-x86_64-linux-gnu.so} (52,913,225 cycles, 1.11%)</title><rect x="1.3051%" y="1029" width="1.1079%" height="15" fill="rgb(228,23,34)" fg:x="62330505" fg:w="52913225"/><text x="1.5551%" y="1039.50"></text></g><g><title>PyLong_FromLong{python3.14} (24,893,762 cycles, 0.52%)</title><rect x="1.8918%" y="1013" width="0.5212%" height="15" fill="rgb(218,30,26)" fg:x="90349968" fg:w="24893762"/><text x="2.1418%" y="1023.50"></text></g><g><title>_PyLong_FromMedium{inlined} (24,893,762 cycles, 0.52%)</title><rect x="1.8918%" y="997" width="0.5212%" height="15" fill="rgb(220,122,19)" fg:x="90349968" fg:w="24893762"/><text x="2.1418%" y="1007.50"></text></g><g><title>__ip_local_out{kernel} (9,862,889 cycles, 0.21%)</title><rect x="2.8288%" y="629" width="0.2065%" height="15" fill="rgb(250,228,42)" fg:x="135099366" fg:w="9862889"/><text x="3.0788%" y="639.50"></text></g><g><title>__local_bh_enable_ip{kernel} (10,954,479 cycles, 0.23%)</title><rect x="3.0456%" y="533" width="0.2294%" height="15" fill="rgb(240,193,28)" fg:x="145454790" fg:w="10954479"/><text x="3.2956%" y="543.50"></text></g><g><title>do_softirq.part.0{kernel} (10,954,479 cycles, 0.23%)</title><rect x="3.0456%" y="517" width="0.2294%" height="15" fill="rgb(216,20,37)" fg:x="145454790" fg:w="10954479"/><text x="3.2956%" y="527.50"></text></g><g><title>__do_softirq{kernel} (10,954,479 cycles, 0.23%)</title><rect x="3.0456%" y="501" width="0.2294%" height="15" fill="rgb(206,188,39)" fg:x="145454790" fg:w="10954479"/><text x="3.2956%" y="511.50"></text></g><g><title>handle_softirqs{kernel} (10,954,479 cycles, 0.23%)</title><rect x="3.0456%" y="485" width="0.2294%" height="15" fill="rgb(217,207,13)" fg:x="145454790" fg:w="10954479"/><text x="3.2956%" y="495.50"></text></g><g><title>net_rx_action{kernel} (10,954,479 cycles, 0.23%)</title><rect x="3.0456%" y="469" width="0.2294%" height="15" fill="rgb(231,73,38)" fg:x="145454790" fg:w="10954479"/><text x="3.2956%" y="479.50"></text></g><g><title>ip_finish_output2{kernel} (12,001,613 cycles, 0.25%)</title><rect x="3.0353%" y="581" width="0.2513%" height="15" fill="rgb(225,20,46)" fg:x="144962255" fg:w="12001613"/><text x="3.2853%" y="591.50"></text></g><g><title>neigh_hh_output{kernel} (11,509,078 cycles, 0.24%)</title><rect x="3.0456%" y="565" width="0.2410%" height="15" fill="rgb(210,31,41)" fg:x="145454790" fg:w="11509078"/><text x="3.2956%" y="575.50"></text></g><g><title>__dev_queue_xmit{kernel} (11,509,078 cycles, 0.24%)</title><rect x="3.0456%" y="549" width="0.2410%" height="15" fill="rgb(221,200,47)" fg:x="145454790" fg:w="11509078"/><text x="3.2956%" y="559.50"></text></g><g><title>ip_finish_output{kernel} (13,045,614 cycles, 0.27%)</title><rect x="3.0353%" y="613" width="0.2732%" height="15" fill="rgb(226,26,5)" fg:x="144962255" fg:w="13045614"/><text x="3.2853%" y="623.50"></text></g><g><title>__ip_finish_output{kernel} (13,045,614 cycles, 0.27%)</title><rect x="3.0353%" y="597" width="0.2732%" height="15" fill="rgb(249,33,26)" fg:x="144962255" fg:w="13045614"/><text x="3.2853%" y="607.50"></text></g><g><title>__ip_queue_xmit{kernel} (25,009,338 cycles, 0.52%)</title><rect x="2.8179%" y="661" width="0.5237%" height="15" fill="rgb(235,183,28)" fg:x="134576965" fg:w="25009338"/><text x="3.0679%" y="671.50"></text></g><g><title>ip_local_out{kernel} (24,486,937 cycles, 0.51%)</title><rect x="2.8288%" y="645" width="0.5127%" height="15" fill="rgb(221,5,38)" fg:x="135099366" fg:w="24486937"/><text x="3.0788%" y="655.50"></text></g><g><title>ip_output{kernel} (14,624,048 cycles, 0.31%)</title><rect x="3.0353%" y="629" width="0.3062%" height="15" fill="rgb(247,18,42)" fg:x="144962255" fg:w="14624048"/><text x="3.2853%" y="639.50"></text></g><g><title>inet_recvmsg{kernel} (42,959,188 cycles, 0.90%)</title><rect x="2.4551%" y="805" width="0.8995%" height="15" fill="rgb(241,131,45)" fg:x="117251341" fg:w="42959188"/><text x="2.7051%" y="815.50"></text></g><g><title>tcp_recvmsg{kernel} (42,959,188 cycles, 0.90%)</title><rect x="2.4551%" y="789" width="0.8995%" height="15" fill="rgb(249,31,29)" fg:x="117251341" fg:w="42959188"/><text x="2.7051%" y="799.50"></text></g><g><title>tcp_recvmsg_locked{kernel} (37,478,671 cycles, 0.78%)</title><rect x="2.5698%" y="773" width="0.7848%" height="15" fill="rgb(225,111,53)" fg:x="122731858" fg:w="37478671"/><text x="2.8198%" y="783.50"></text></g><g><title>tcp_cleanup_rbuf{kernel} (29,828,062 cycles, 0.62%)</title><rect x="2.7300%" y="757" width="0.6246%" height="15" fill="rgb(238,160,17)" fg:x="130382467" fg:w="29828062"/><text x="2.9800%" y="767.50"></text></g><g><title>__tcp_cleanup_rbuf{kernel} (29,828,062 cycles, 0.62%)</title><rect x="2.7300%" y="741" width="0.6246%" height="15" fill="rgb(214,148,48)" fg:x="130382467" fg:w="29828062"/><text x="2.9800%" y="751.50"></text></g><g><title>tcp_send_ack{kernel} (29,828,062 cycles, 0.62%)</title><rect x="2.7300%" y="725" width="0.6246%" height="15" fill="rgb(232,36,49)" fg:x="130382467" fg:w="29828062"/><text x="2.9800%" y="735.50"></text></g><g><title>__tcp_send_ack.part.0{kernel} (29,828,062 cycles, 0.62%)</title><rect x="2.7300%" y="709" width="0.6246%" height="15" fill="rgb(209,103,24)" fg:x="130382467" fg:w="29828062"/><text x="2.9800%" y="719.50"></text></g><g><title>__tcp_transmit_skb{kernel} (26,335,005 cycles, 0.55%)</title><rect x="2.8032%" y="693" width="0.5514%" height="15" fill="rgb(229,88,8)" fg:x="133875524" fg:w="26335005"/><text x="3.0532%" y="703.50"></text></g><g><title>ip_queue_xmit{kernel} (25,633,564 cycles, 0.54%)</title><rect x="2.8179%" y="677" width="0.5367%" height="15" fill="rgb(213,181,19)" fg:x="134576965" fg:w="25633564"/><text x="3.0679%" y="687.50"></text></g><g><title>PQconsumeInput{libpq.so.5.19} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="1013" width="0.9436%" height="15" fill="rgb(254,191,54)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="1023.50"></text></g><g><title>pqReadData{libpq.so.5.19} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="997" width="0.9436%" height="15" fill="rgb(241,83,37)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="1007.50"></text></g><g><title>pqReadData_internal{inlined} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="981" width="0.9436%" height="15" fill="rgb(233,36,39)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="991.50"></text></g><g><title>pqsecure_raw_read{libpq.so.5.19} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="965" width="0.9436%" height="15" fill="rgb(226,3,54)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="975.50"></text></g><g><title>recv{libc.so.6} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="949" width="0.9436%" height="15" fill="rgb(245,192,40)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="959.50"></text></g><g><title>__syscall_cancel{libc.so.6} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="933" width="0.9436%" height="15" fill="rgb(238,167,29)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="943.50"></text></g><g><title>__internal_syscall_cancel{inlined} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="917" width="0.9436%" height="15" fill="rgb(232,182,51)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="927.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="901" width="0.9436%" height="15" fill="rgb(231,60,39)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="911.50"></text></g><g><title>do_syscall_64{kernel} (45,065,761 cycles, 0.94%)</title><rect x="2.4233%" y="885" width="0.9436%" height="15" fill="rgb(208,69,12)" fg:x="115735081" fg:w="45065761"/><text x="2.6733%" y="895.50"></text></g><g><title>x64_sys_call{kernel} (44,102,558 cycles, 0.92%)</title><rect x="2.4435%" y="869" width="0.9234%" height="15" fill="rgb(235,93,37)" fg:x="116698284" fg:w="44102558"/><text x="2.6935%" y="879.50"></text></g><g><title>__x64_sys_recvfrom{kernel} (44,102,558 cycles, 0.92%)</title><rect x="2.4435%" y="853" width="0.9234%" height="15" fill="rgb(213,116,39)" fg:x="116698284" fg:w="44102558"/><text x="2.6935%" y="863.50"></text></g><g><title>__sys_recvfrom{kernel} (44,102,558 cycles, 0.92%)</title><rect x="2.4435%" y="837" width="0.9234%" height="15" fill="rgb(222,207,29)" fg:x="116698284" fg:w="44102558"/><text x="2.6935%" y="847.50"></text></g><g><title>sock_recvmsg{kernel} (43,549,501 cycles, 0.91%)</title><rect x="2.4551%" y="821" width="0.9119%" height="15" fill="rgb(206,96,30)" fg:x="117251341" fg:w="43549501"/><text x="2.7051%" y="831.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (20,680,593 cycles, 0.43%)</title><rect x="3.3670%" y="997" width="0.4330%" height="15" fill="rgb(218,138,4)" fg:x="160800842" fg:w="20680593"/><text x="3.6170%" y="1007.50"></text></g><g><title>handle_mm_fault{kernel} (16,118,003 cycles, 0.34%)</title><rect x="4.0859%" y="933" width="0.3375%" height="15" fill="rgb(250,191,14)" fg:x="195134436" fg:w="16118003"/><text x="4.3359%" y="943.50"></text></g><g><title>__handle_mm_fault{kernel} (16,118,003 cycles, 0.34%)</title><rect x="4.0859%" y="917" width="0.3375%" height="15" fill="rgb(239,60,40)" fg:x="195134436" fg:w="16118003"/><text x="4.3359%" y="927.50"></text></g><g><title>handle_pte_fault{kernel} (16,118,003 cycles, 0.34%)</title><rect x="4.0859%" y="901" width="0.3375%" height="15" fill="rgb(206,27,48)" fg:x="195134436" fg:w="16118003"/><text x="4.3359%" y="911.50"></text></g><g><title>do_anonymous_page{kernel} (16,118,003 cycles, 0.34%)</title><rect x="4.0859%" y="885" width="0.3375%" height="15" fill="rgb(225,35,8)" fg:x="195134436" fg:w="16118003"/><text x="4.3359%" y="895.50"></text></g><g><title>asm_exc_page_fault{kernel} (21,775,666 cycles, 0.46%)</title><rect x="4.0310%" y="981" width="0.4560%" height="15" fill="rgb(250,213,24)" fg:x="192516342" fg:w="21775666"/><text x="4.2810%" y="991.50"></text></g><g><title>exc_page_fault{kernel} (20,128,261 cycles, 0.42%)</title><rect x="4.0655%" y="965" width="0.4215%" height="15" fill="rgb(247,123,22)" fg:x="194163747" fg:w="20128261"/><text x="4.3155%" y="975.50"></text></g><g><title>do_user_addr_fault{kernel} (20,128,261 cycles, 0.42%)</title><rect x="4.0655%" y="949" width="0.4215%" height="15" fill="rgb(231,138,38)" fg:x="194163747" fg:w="20128261"/><text x="4.3155%" y="959.50"></text></g><g><title>pqAddTuple{libpq.so.5.19} (32,585,093 cycles, 0.68%)</title><rect x="3.8326%" y="997" width="0.6823%" height="15" fill="rgb(231,145,46)" fg:x="183039336" fg:w="32585093"/><text x="4.0826%" y="1007.50"></text></g><g><title>memcpy{inlined} (14,421,192 cycles, 0.30%)</title><rect x="6.4843%" y="949" width="0.3020%" height="15" fill="rgb(251,118,11)" fg:x="309680044" fg:w="14421192"/><text x="6.7343%" y="959.50"></text></g><g><title>handle_pte_fault{kernel} (11,799,987 cycles, 0.25%)</title><rect x="6.9239%" y="821" width="0.2471%" height="15" fill="rgb(217,147,25)" fg:x="330673911" fg:w="11799987"/><text x="7.1739%" y="831.50"></text></g><g><title>do_anonymous_page{kernel} (11,799,987 cycles, 0.25%)</title><rect x="6.9239%" y="805" width="0.2471%" height="15" fill="rgb(247,81,37)" fg:x="330673911" fg:w="11799987"/><text x="7.1739%" y="815.50"></text></g><g><title>handle_mm_fault{kernel} (12,199,218 cycles, 0.26%)</title><rect x="6.9239%" y="853" width="0.2554%" height="15" fill="rgb(209,12,38)" fg:x="330673911" fg:w="12199218"/><text x="7.1739%" y="863.50"></text></g><g><title>__handle_mm_fault{kernel} (12,199,218 cycles, 0.26%)</title><rect x="6.9239%" y="837" width="0.2554%" height="15" fill="rgb(227,1,9)" fg:x="330673911" fg:w="12199218"/><text x="7.1739%" y="847.50"></text></g><g><title>do_user_addr_fault{kernel} (16,411,940 cycles, 0.34%)</title><rect x="6.9239%" y="869" width="0.3436%" height="15" fill="rgb(248,47,43)" fg:x="330673911" fg:w="16411940"/><text x="7.1739%" y="879.50"></text></g><g><title>asm_exc_page_fault{kernel} (21,437,383 cycles, 0.45%)</title><rect x="6.8427%" y="901" width="0.4489%" height="15" fill="rgb(221,10,30)" fg:x="326796502" fg:w="21437383"/><text x="7.0927%" y="911.50"></text></g><g><title>exc_page_fault{kernel} (17,559,974 cycles, 0.37%)</title><rect x="6.9239%" y="885" width="0.3677%" height="15" fill="rgb(210,229,1)" fg:x="330673911" fg:w="17559974"/><text x="7.1739%" y="895.50"></text></g><g><title>pqAddTuple{libpq.so.5.19} (24,906,245 cycles, 0.52%)</title><rect x="6.7862%" y="949" width="0.5215%" height="15" fill="rgb(222,148,37)" fg:x="324101236" fg:w="24906245"/><text x="7.0362%" y="959.50"></text></g><g><title>realloc{libc.so.6} (24,906,245 cycles, 0.52%)</title><rect x="6.7862%" y="933" width="0.5215%" height="15" fill="rgb(234,67,33)" fg:x="324101236" fg:w="24906245"/><text x="7.0362%" y="943.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (24,906,245 cycles, 0.52%)</title><rect x="6.7862%" y="917" width="0.5215%" height="15" fill="rgb(247,98,35)" fg:x="324101236" fg:w="24906245"/><text x="7.0362%" y="927.50"></text></g><g><title>alloc_anon_folio{kernel} (14,709,121 cycles, 0.31%)</title><rect x="7.6745%" y="789" width="0.3080%" height="15" fill="rgb(247,138,52)" fg:x="366523190" fg:w="14709121"/><text x="7.9245%" y="799.50"></text></g><g><title>do_anonymous_page{kernel} (27,044,458 cycles, 0.57%)</title><rect x="7.5791%" y="805" width="0.5663%" height="15" fill="rgb(213,79,30)" fg:x="361968982" fg:w="27044458"/><text x="7.8291%" y="815.50"></text></g><g><title>__handle_mm_fault{kernel} (30,575,443 cycles, 0.64%)</title><rect x="7.5572%" y="837" width="0.6402%" height="15" fill="rgb(246,177,23)" fg:x="360919612" fg:w="30575443"/><text x="7.8072%" y="847.50"></text></g><g><title>handle_pte_fault{kernel} (29,526,073 cycles, 0.62%)</title><rect x="7.5791%" y="821" width="0.6182%" height="15" fill="rgb(230,62,27)" fg:x="361968982" fg:w="29526073"/><text x="7.8291%" y="831.50"></text></g><g><title>handle_mm_fault{kernel} (30,996,204 cycles, 0.65%)</title><rect x="7.5572%" y="853" width="0.6490%" height="15" fill="rgb(216,154,8)" fg:x="360919612" fg:w="30996204"/><text x="7.8072%" y="863.50"></text></g><g><title>do_user_addr_fault{kernel} (41,873,564 cycles, 0.88%)</title><rect x="7.5038%" y="869" width="0.8768%" height="15" fill="rgb(244,35,45)" fg:x="358368682" fg:w="41873564"/><text x="7.7538%" y="879.50"></text></g><g><title>asm_exc_page_fault{kernel} (43,981,184 cycles, 0.92%)</title><rect x="7.4681%" y="901" width="0.9209%" height="15" fill="rgb(251,115,12)" fg:x="356665464" fg:w="43981184"/><text x="7.7181%" y="911.50"></text></g><g><title>exc_page_fault{kernel} (42,277,966 cycles, 0.89%)</title><rect x="7.5038%" y="885" width="0.8852%" height="15" fill="rgb(240,54,50)" fg:x="358368682" fg:w="42277966"/><text x="7.7538%" y="895.50"></text></g><g><title>pqRowProcessor{inlined} (137,152,386 cycles, 2.87%)</title><rect x="5.6437%" y="965" width="2.8718%" height="15" fill="rgb(233,84,52)" fg:x="269532629" fg:w="137152386"/><text x="5.8937%" y="975.50">pq..</text></g><g><title>pqResultAlloc{libpq.so.5.19} (57,677,534 cycles, 1.21%)</title><rect x="7.3077%" y="949" width="1.2077%" height="15" fill="rgb(207,117,47)" fg:x="349007481" fg:w="57677534"/><text x="7.5577%" y="959.50"></text></g><g><title>__libc_malloc2{libc.so.6} (57,148,167 cycles, 1.20%)</title><rect x="7.3188%" y="933" width="1.1966%" height="15" fill="rgb(249,43,39)" fg:x="349536848" fg:w="57148167"/><text x="7.5688%" y="943.50"></text></g><g><title>_int_malloc{libc.so.6} (57,148,167 cycles, 1.20%)</title><rect x="7.3188%" y="917" width="1.1966%" height="15" fill="rgb(209,38,44)" fg:x="349536848" fg:w="57148167"/><text x="7.5688%" y="927.50"></text></g><g><title>getAnotherTuple{inlined} (163,558,883 cycles, 3.42%)</title><rect x="5.2891%" y="981" width="3.4247%" height="15" fill="rgb(236,212,23)" fg:x="252601670" fg:w="163558883"/><text x="5.5391%" y="991.50">get..</text></g><g><title>pqParseInput3{libpq.so.5.19} (209,828,476 cycles, 4.39%)</title><rect x="4.5149%" y="997" width="4.3935%" height="15" fill="rgb(242,79,21)" fg:x="215624429" fg:w="209828476"/><text x="4.7649%" y="1007.50">pqPar..</text></g><g><title>PQisBusy{libpq.so.5.19} (296,721,903 cycles, 6.21%)</title><rect x="3.3670%" y="1013" width="6.2130%" height="15" fill="rgb(211,96,35)" fg:x="160800842" fg:w="296721903"/><text x="3.6170%" y="1023.50">PQisBusy..</text></g><g><title>pqResultAlloc{libpq.so.5.19} (32,069,840 cycles, 0.67%)</title><rect x="8.9084%" y="997" width="0.6715%" height="15" fill="rgb(253,215,40)" fg:x="425452905" fg:w="32069840"/><text x="9.1584%" y="1007.50"></text></g><g><title>__pyx_gb_9psycopg_c_8_psycopg_25generator5{_psycopg.cpython-314-x86_64-linux-gnu.so} (347,052,880 cycles, 7.27%)</title><rect x="2.4130%" y="1029" width="7.2668%" height="15" fill="rgb(211,81,21)" fg:x="115243730" fg:w="347052880"/><text x="2.6630%" y="1039.50">__pyx_gb_9..</text></g><g><title>_PyObject_GC_TRACK{inlined} (20,598,559 cycles, 0.43%)</title><rect x="11.0000%" y="981" width="0.4313%" height="15" fill="rgb(208,190,38)" fg:x="525342097" fg:w="20598559"/><text x="11.2500%" y="991.50"></text></g><g><title>PyTuple_New{python3.14} (60,149,952 cycles, 1.26%)</title><rect x="10.8110%" y="997" width="1.2595%" height="15" fill="rgb(235,213,38)" fg:x="516316812" fg:w="60149952"/><text x="11.0610%" y="1007.50"></text></g><g><title>tuple_alloc{inlined} (30,526,108 cycles, 0.64%)</title><rect x="11.4313%" y="981" width="0.6392%" height="15" fill="rgb(237,122,38)" fg:x="545940656" fg:w="30526108"/><text x="11.6813%" y="991.50"></text></g><g><title>_PyFreeList_Pop{inlined} (26,750,051 cycles, 0.56%)</title><rect x="11.5103%" y="965" width="0.5601%" height="15" fill="rgb(244,218,35)" fg:x="549716713" fg:w="26750051"/><text x="11.7603%" y="975.50"></text></g><g><title>_PyFreeList_PopNoStats{inlined} (26,750,051 cycles, 0.56%)</title><rect x="11.5103%" y="949" width="0.5601%" height="15" fill="rgb(240,68,47)" fg:x="549716713" fg:w="26750051"/><text x="11.7603%" y="959.50"></text></g><g><title>Py_INCREF{inlined} (17,979,183 cycles, 0.38%)</title><rect x="12.0704%" y="997" width="0.3765%" height="15" fill="rgb(210,16,53)" fg:x="576466764" fg:w="17979183"/><text x="12.3204%" y="1007.50"></text></g><g><title>__pyx_pw_9psycopg_c_8_psycopg_11Transformer_19load_row{_psycopg.cpython-314-x86_64-linux-gnu.so} (143,637,223 cycles, 3.01%)</title><rect x="9.6799%" y="1029" width="3.0076%" height="15" fill="rgb(235,124,12)" fg:x="462296610" fg:w="143637223"/><text x="9.9299%" y="1039.50">__p..</text></g><g><title>__pyx_pf_9psycopg_c_8_psycopg_11Transformer_18load_row{inlined} (141,056,900 cycles, 2.95%)</title><rect x="9.7339%" y="1013" width="2.9535%" height="15" fill="rgb(224,169,11)" fg:x="464876933" fg:w="141056900"/><text x="9.9839%" y="1023.50">__p..</text></g><g><title>poll_schedule_timeout.constprop.0{kernel} (22,581,156 cycles, 0.47%)</title><rect x="12.8495%" y="837" width="0.4728%" height="15" fill="rgb(250,166,2)" fg:x="613671636" fg:w="22581156"/><text x="13.0995%" y="847.50"></text></g><g><title>schedule_hrtimeout_range{kernel} (22,581,156 cycles, 0.47%)</title><rect x="12.8495%" y="821" width="0.4728%" height="15" fill="rgb(242,216,29)" fg:x="613671636" fg:w="22581156"/><text x="13.0995%" y="831.50"></text></g><g><title>schedule_hrtimeout_range_clock{kernel} (22,581,156 cycles, 0.47%)</title><rect x="12.8495%" y="805" width="0.4728%" height="15" fill="rgb(230,116,27)" fg:x="613671636" fg:w="22581156"/><text x="13.0995%" y="815.50"></text></g><g><title>schedule{kernel} (21,223,680 cycles, 0.44%)</title><rect x="12.8779%" y="789" width="0.4444%" height="15" fill="rgb(228,99,48)" fg:x="615029112" fg:w="21223680"/><text x="13.1279%" y="799.50"></text></g><g><title>__schedule{kernel} (21,223,680 cycles, 0.44%)</title><rect x="12.8779%" y="773" width="0.4444%" height="15" fill="rgb(253,11,6)" fg:x="615029112" fg:w="21223680"/><text x="13.1279%" y="783.50"></text></g><g><title>do_poll.constprop.0{kernel} (26,663,617 cycles, 0.56%)</title><rect x="12.8263%" y="853" width="0.5583%" height="15" fill="rgb(247,143,39)" fg:x="612566178" fg:w="26663617"/><text x="13.0763%" y="863.50"></text></g><g><title>do_sys_poll{kernel} (30,563,329 cycles, 0.64%)</title><rect x="12.7787%" y="869" width="0.6400%" height="15" fill="rgb(236,97,10)" fg:x="610292941" fg:w="30563329"/><text x="13.0287%" y="879.50"></text></g><g><title>do_syscall_64{kernel} (33,222,631 cycles, 0.70%)</title><rect x="12.7341%" y="917" width="0.6956%" height="15" fill="rgb(233,208,19)" fg:x="608161725" fg:w="33222631"/><text x="12.9841%" y="927.50"></text></g><g><title>x64_sys_call{kernel} (31,091,415 cycles, 0.65%)</title><rect x="12.7787%" y="901" width="0.6510%" height="15" fill="rgb(216,164,2)" fg:x="610292941" fg:w="31091415"/><text x="13.0287%" y="911.50"></text></g><g><title>__x64_sys_poll{kernel} (31,091,415 cycles, 0.65%)</title><rect x="12.7787%" y="885" width="0.6510%" height="15" fill="rgb(220,129,5)" fg:x="610292941" fg:w="31091415"/><text x="13.0287%" y="895.50"></text></g><g><title>[unknown]{unknown} (641,894,853 cycles, 13.44%)</title><rect x="0.0000%" y="1045" width="13.4404%" height="15" fill="rgb(242,17,10)" fg:x="0" fg:w="641894853"/><text x="0.2500%" y="1055.50">[unknown]{unknown}</text></g><g><title>__pyx_pw_9psycopg_c_8_psycopg_30wait_c{_psycopg.cpython-314-x86_64-linux-gnu.so} (35,961,020 cycles, 0.75%)</title><rect x="12.6874%" y="1029" width="0.7530%" height="15" fill="rgb(242,107,0)" fg:x="605933833" fg:w="35961020"/><text x="12.9374%" y="1039.50"></text></g><g><title>__pyx_pf_9psycopg_c_8_psycopg_29wait_c{inlined} (35,961,020 cycles, 0.75%)</title><rect x="12.6874%" y="1013" width="0.7530%" height="15" fill="rgb(251,28,31)" fg:x="605933833" fg:w="35961020"/><text x="12.9374%" y="1023.50"></text></g><g><title>wait_c_impl{inlined} (35,961,020 cycles, 0.75%)</title><rect x="12.6874%" y="997" width="0.7530%" height="15" fill="rgb(233,223,10)" fg:x="605933833" fg:w="35961020"/><text x="12.9374%" y="1007.50"></text></g><g><title>__poll{libc.so.6} (33,733,128 cycles, 0.71%)</title><rect x="12.7341%" y="981" width="0.7063%" height="15" fill="rgb(215,21,27)" fg:x="608161725" fg:w="33733128"/><text x="12.9841%" y="991.50"></text></g><g><title>__syscall_cancel{libc.so.6} (33,733,128 cycles, 0.71%)</title><rect x="12.7341%" y="965" width="0.7063%" height="15" fill="rgb(232,23,21)" fg:x="608161725" fg:w="33733128"/><text x="12.9841%" y="975.50"></text></g><g><title>__internal_syscall_cancel{inlined} (33,733,128 cycles, 0.71%)</title><rect x="12.7341%" y="949" width="0.7063%" height="15" fill="rgb(244,5,23)" fg:x="608161725" fg:w="33733128"/><text x="12.9841%" y="959.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (33,733,128 cycles, 0.71%)</title><rect x="12.7341%" y="933" width="0.7063%" height="15" fill="rgb(226,81,46)" fg:x="608161725" fg:w="33733128"/><text x="12.9841%" y="943.50"></text></g><g><title>__pyx_tp_dealloc_9psycopg_c_2pq_PGresult{pq.cpython-314-x86_64-linux-gnu.so} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="1045" width="0.3738%" height="15" fill="rgb(247,70,30)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="1055.50"></text></g><g><title>__pyx_pw_9psycopg_c_2pq_8PGresult_3__dealloc__{inlined} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="1029" width="0.3738%" height="15" fill="rgb(212,68,19)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="1039.50"></text></g><g><title>__pyx_pf_9psycopg_c_2pq_8PGresult_2__dealloc__{inlined} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="1013" width="0.3738%" height="15" fill="rgb(240,187,13)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="1023.50"></text></g><g><title>__pyx_pw_9psycopg_c_2pq_8PGresult_7clear{pq.cpython-314-x86_64-linux-gnu.so} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="997" width="0.3738%" height="15" fill="rgb(223,113,26)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="1007.50"></text></g><g><title>__pyx_pf_9psycopg_c_2pq_8PGresult_6clear{inlined} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="981" width="0.3738%" height="15" fill="rgb(206,192,2)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="991.50"></text></g><g><title>PQclear{libpq.so.5.19} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="965" width="0.3738%" height="15" fill="rgb(241,108,4)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="975.50"></text></g><g><title>PQclear{libpq.so.5.19} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="949" width="0.3738%" height="15" fill="rgb(247,173,49)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="959.50"></text></g><g><title>_int_free_chunk{libc.so.6} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="933" width="0.3738%" height="15" fill="rgb(224,114,35)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="943.50"></text></g><g><title>systrim.constprop.0{libc.so.6} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="917" width="0.3738%" height="15" fill="rgb(245,159,27)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="927.50"></text></g><g><title>__default_morecore@GLIBC_2.2.5{libc.so.6} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="901" width="0.3738%" height="15" fill="rgb(245,172,44)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="911.50"></text></g><g><title>__brk{libc.so.6} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="885" width="0.3738%" height="15" fill="rgb(236,23,11)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="895.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="869" width="0.3738%" height="15" fill="rgb(205,117,38)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="879.50"></text></g><g><title>do_syscall_64{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="853" width="0.3738%" height="15" fill="rgb(237,72,25)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="863.50"></text></g><g><title>x64_sys_call{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="837" width="0.3738%" height="15" fill="rgb(244,70,9)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="847.50"></text></g><g><title>__x64_sys_brk{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="821" width="0.3738%" height="15" fill="rgb(217,125,39)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="831.50"></text></g><g><title>__do_sys_brk{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="805" width="0.3738%" height="15" fill="rgb(235,36,10)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="815.50"></text></g><g><title>do_vmi_align_munmap{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="789" width="0.3738%" height="15" fill="rgb(251,123,47)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="799.50"></text></g><g><title>vms_complete_munmap_vmas{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="773" width="0.3738%" height="15" fill="rgb(221,13,13)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="783.50"></text></g><g><title>unmap_region{kernel} (17,849,974 cycles, 0.37%)</title><rect x="13.4404%" y="757" width="0.3738%" height="15" fill="rgb(238,131,9)" fg:x="641894853" fg:w="17849974"/><text x="13.6904%" y="767.50"></text></g><g><title>unmap_vmas{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="741" width="0.2399%" height="15" fill="rgb(211,50,8)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="751.50"></text></g><g><title>unmap_single_vma{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="725" width="0.2399%" height="15" fill="rgb(245,182,24)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="735.50"></text></g><g><title>unmap_page_range{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="709" width="0.2399%" height="15" fill="rgb(242,14,37)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="719.50"></text></g><g><title>zap_pmd_range.isra.0{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="693" width="0.2399%" height="15" fill="rgb(246,228,12)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="703.50"></text></g><g><title>zap_pte_range{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="677" width="0.2399%" height="15" fill="rgb(213,55,15)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="687.50"></text></g><g><title>zap_present_ptes.constprop.0{kernel} (11,457,475 cycles, 0.24%)</title><rect x="13.5743%" y="661" width="0.2399%" height="15" fill="rgb(209,9,3)" fg:x="648287352" fg:w="11457475"/><text x="13.8243%" y="671.50"></text></g><g><title>PyObject_Malloc{inlined} (59,681,881 cycles, 1.25%)</title><rect x="17.5427%" y="437" width="1.2497%" height="15" fill="rgb(230,59,30)" fg:x="837815495" fg:w="59681881"/><text x="17.7927%" y="447.50"></text></g><g><title>_PyObject_Malloc{inlined} (59,681,881 cycles, 1.25%)</title><rect x="17.5427%" y="421" width="1.2497%" height="15" fill="rgb(209,121,21)" fg:x="837815495" fg:w="59681881"/><text x="17.7927%" y="431.50"></text></g><g><title>pymalloc_alloc{inlined} (50,767,433 cycles, 1.06%)</title><rect x="17.7294%" y="405" width="1.0630%" height="15" fill="rgb(220,109,13)" fg:x="846729943" fg:w="50767433"/><text x="17.9794%" y="415.50"></text></g><g><title>long_alloc{inlined} (68,607,031 cycles, 1.44%)</title><rect x="17.4358%" y="453" width="1.4365%" height="15" fill="rgb(232,18,1)" fg:x="832707898" fg:w="68607031"/><text x="17.6858%" y="463.50"></text></g><g><title>PyStackRef_CLOSE_SPECIALIZED{inlined} (134,730,968 cycles, 2.82%)</title><rect x="16.4485%" y="485" width="2.8211%" height="15" fill="rgb(215,41,42)" fg:x="785557576" fg:w="134730968"/><text x="16.6985%" y="495.50">Py..</text></g><g><title>x_add.lto_priv.0{python3.14} (130,865,048 cycles, 2.74%)</title><rect x="16.5295%" y="469" width="2.7401%" height="15" fill="rgb(224,123,36)" fg:x="789423496" fg:w="130865048"/><text x="16.7795%" y="479.50">x_..</text></g><g><title>long_normalize{inlined} (18,973,615 cycles, 0.40%)</title><rect x="18.8723%" y="453" width="0.3973%" height="15" fill="rgb(240,125,3)" fg:x="901314929" fg:w="18973615"/><text x="19.1223%" y="463.50"></text></g><g><title>lookup_method{inlined} (57,836,749 cycles, 1.21%)</title><rect x="19.8570%" y="437" width="1.2110%" height="15" fill="rgb(205,98,50)" fg:x="948340852" fg:w="57836749"/><text x="20.1070%" y="447.50"></text></g><g><title>lookup_method_ex{inlined} (57,836,749 cycles, 1.21%)</title><rect x="19.8570%" y="421" width="1.2110%" height="15" fill="rgb(205,185,37)" fg:x="948340852" fg:w="57836749"/><text x="20.1070%" y="431.50"></text></g><g><title>_PyType_LookupStackRefAndVersion{inlined} (48,917,069 cycles, 1.02%)</title><rect x="20.0437%" y="405" width="1.0243%" height="15" fill="rgb(238,207,15)" fg:x="957260532" fg:w="48917069"/><text x="20.2937%" y="415.50"></text></g><g><title>_PyFrame_Initialize{inlined} (13,885,282 cycles, 0.29%)</title><rect x="21.6511%" y="357" width="0.2907%" height="15" fill="rgb(213,199,42)" fg:x="1034026741" fg:w="13885282"/><text x="21.9011%" y="367.50"></text></g><g><title>_PyEval_Vector{inlined} (54,906,076 cycles, 1.15%)</title><rect x="21.4359%" y="389" width="1.1497%" height="15" fill="rgb(235,201,11)" fg:x="1023746148" fg:w="54906076"/><text x="21.6859%" y="399.50"></text></g><g><title>_PyEvalFramePushAndInit{inlined} (52,373,104 cycles, 1.10%)</title><rect x="21.4889%" y="373" width="1.0966%" height="15" fill="rgb(207,46,11)" fg:x="1026279120" fg:w="52373104"/><text x="21.7389%" y="383.50"></text></g><g><title>initialize_locals.lto_priv.0{python3.14} (24,282,395 cycles, 0.51%)</title><rect x="22.0771%" y="357" width="0.5084%" height="15" fill="rgb(241,35,35)" fg:x="1054369829" fg:w="24282395"/><text x="22.3271%" y="367.50"></text></g><g><title>PyObject_Vectorcall{python3.14} (17,902,367 cycles, 0.37%)</title><rect x="22.7198%" y="373" width="0.3749%" height="15" fill="rgb(243,32,47)" fg:x="1085064462" fg:w="17902367"/><text x="22.9698%" y="383.50"></text></g><g><title>_PyThreadState_PopCStackRef{inlined} (9,765,349 cycles, 0.20%)</title><rect x="36.2873%" y="325" width="0.2045%" height="15" fill="rgb(247,202,23)" fg:x="1733027150" fg:w="9765349"/><text x="36.5373%" y="335.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (9,765,349 cycles, 0.20%)</title><rect x="36.2873%" y="309" width="0.2045%" height="15" fill="rgb(219,102,11)" fg:x="1733027150" fg:w="9765349"/><text x="36.5373%" y="319.50"></text></g><g><title>_PyType_LookupStackRefAndVersion{inlined} (12,870,721 cycles, 0.27%)</title><rect x="36.5188%" y="325" width="0.2695%" height="15" fill="rgb(243,110,44)" fg:x="1744083779" fg:w="12870721"/><text x="36.7688%" y="335.50"></text></g><g><title>_PyObject_GenericGetAttrWithDict{python3.14} (59,874,062 cycles, 1.25%)</title><rect x="35.5616%" y="341" width="1.2537%" height="15" fill="rgb(222,74,54)" fg:x="1698371694" fg:w="59874062"/><text x="35.8116%" y="351.50"></text></g><g><title>_PyFreeList_PopNoStats{inlined} (14,065,308 cycles, 0.29%)</title><rect x="36.8964%" y="245" width="0.2945%" height="15" fill="rgb(216,99,12)" fg:x="1762120643" fg:w="14065308"/><text x="37.1464%" y="255.50"></text></g><g><title>_PyFreeList_Pop{inlined} (15,356,737 cycles, 0.32%)</title><rect x="36.8964%" y="261" width="0.3215%" height="15" fill="rgb(226,22,26)" fg:x="1762120643" fg:w="15356737"/><text x="37.1464%" y="271.50"></text></g><g><title>__pyx_getprop_9psycopg_c_2pq_8PGresult_ntuples{pq.cpython-314-x86_64-linux-gnu.so} (20,523,701 cycles, 0.43%)</title><rect x="36.8153%" y="341" width="0.4297%" height="15" fill="rgb(217,163,10)" fg:x="1758245756" fg:w="20523701"/><text x="37.0653%" y="351.50"></text></g><g><title>__pyx_pw_9psycopg_c_2pq_8PGresult_7ntuples_1__get__{inlined} (19,232,524 cycles, 0.40%)</title><rect x="36.8423%" y="325" width="0.4027%" height="15" fill="rgb(213,25,53)" fg:x="1759536933" fg:w="19232524"/><text x="37.0923%" y="335.50"></text></g><g><title>__pyx_pf_9psycopg_c_2pq_8PGresult_7ntuples___get__{inlined} (19,232,524 cycles, 0.40%)</title><rect x="36.8423%" y="309" width="0.4027%" height="15" fill="rgb(252,105,26)" fg:x="1759536933" fg:w="19232524"/><text x="37.0923%" y="319.50"></text></g><g><title>PyLong_FromLong{python3.14} (17,941,066 cycles, 0.38%)</title><rect x="36.8694%" y="293" width="0.3757%" height="15" fill="rgb(220,39,43)" fg:x="1760828391" fg:w="17941066"/><text x="37.1194%" y="303.50"></text></g><g><title>_PyLong_FromMedium{inlined} (17,941,066 cycles, 0.38%)</title><rect x="36.8694%" y="277" width="0.3757%" height="15" fill="rgb(229,68,48)" fg:x="1760828391" fg:w="17941066"/><text x="37.1194%" y="287.50"></text></g><g><title>PyObject_GetAttr{python3.14} (97,913,143 cycles, 2.05%)</title><rect x="35.3229%" y="357" width="2.0502%" height="15" fill="rgb(252,8,32)" fg:x="1686972335" fg:w="97913143"/><text x="35.5729%" y="367.50">P..</text></g><g><title>_PyVectorcall_FunctionInline{inlined} (66,749,133 cycles, 1.40%)</title><rect x="37.6619%" y="325" width="1.3976%" height="15" fill="rgb(223,20,43)" fg:x="1798675886" fg:w="66749133"/><text x="37.9119%" y="335.50"></text></g><g><title>PyUnstable_Code_GetExtra{python3.14} (17,933,739 cycles, 0.38%)</title><rect x="42.5410%" y="277" width="0.3755%" height="15" fill="rgb(229,81,49)" fg:x="2031694819" fg:w="17933739"/><text x="42.7910%" y="287.50"></text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (10,069,287 cycles, 0.21%)</title><rect x="42.9165%" y="277" width="0.2108%" height="15" fill="rgb(236,28,36)" fg:x="2049628558" fg:w="10069287"/><text x="43.1665%" y="287.50"></text></g><g><title>_PyFrame_Initialize{inlined} (46,124,473 cycles, 0.97%)</title><rect x="43.5313%" y="245" width="0.9658%" height="15" fill="rgb(249,185,26)" fg:x="2078993710" fg:w="46124473"/><text x="43.7813%" y="255.50"></text></g><g><title>_PyEvalFramePushAndInit{inlined} (115,229,722 cycles, 2.41%)</title><rect x="43.3161%" y="261" width="2.4128%" height="15" fill="rgb(249,174,33)" fg:x="2068713082" fg:w="115229722"/><text x="43.5661%" y="271.50">_P..</text></g><g><title>initialize_locals.lto_priv.0{python3.14} (52,456,388 cycles, 1.10%)</title><rect x="44.6305%" y="245" width="1.0984%" height="15" fill="rgb(233,201,37)" fg:x="2131486416" fg:w="52456388"/><text x="44.8805%" y="255.50"></text></g><g><title>_PyEval_Vector{inlined} (135,779,766 cycles, 2.84%)</title><rect x="43.1273%" y="277" width="2.8430%" height="15" fill="rgb(221,78,26)" fg:x="2059697845" fg:w="135779766"/><text x="43.3773%" y="287.50">_P..</text></g><g><title>PyObject_GetAttr{python3.14} (29,447,826 cycles, 0.62%)</title><rect x="46.0765%" y="261" width="0.6166%" height="15" fill="rgb(250,127,30)" fg:x="2200545838" fg:w="29447826"/><text x="46.3265%" y="271.50"></text></g><g><title>PyObject_IsTrue{python3.14} (12,912,271 cycles, 0.27%)</title><rect x="46.6931%" y="261" width="0.2704%" height="15" fill="rgb(230,49,44)" fg:x="2229993664" fg:w="12912271"/><text x="46.9431%" y="271.50"></text></g><g><title>Py_DECREF{inlined} (11,530,830 cycles, 0.24%)</title><rect x="58.0685%" y="213" width="0.2414%" height="15" fill="rgb(229,67,23)" fg:x="2773267741" fg:w="11530830"/><text x="58.3185%" y="223.50"></text></g><g><title>_PyStackRef_FromPyObjectNew{inlined} (21,737,345 cycles, 0.46%)</title><rect x="59.2161%" y="197" width="0.4552%" height="15" fill="rgb(249,83,47)" fg:x="2828077432" fg:w="21737345"/><text x="59.4661%" y="207.50"></text></g><g><title>_PyType_LookupStackRefAndVersion{inlined} (71,383,810 cycles, 1.49%)</title><rect x="58.4955%" y="213" width="1.4947%" height="15" fill="rgb(215,43,3)" fg:x="2793662849" fg:w="71383810"/><text x="58.7455%" y="223.50"></text></g><g><title>get_type_cache{inlined} (15,231,882 cycles, 0.32%)</title><rect x="59.6713%" y="197" width="0.3189%" height="15" fill="rgb(238,154,13)" fg:x="2849814777" fg:w="15231882"/><text x="59.9213%" y="207.50"></text></g><g><title>_PyInterpreterState_GET{inlined} (15,231,882 cycles, 0.32%)</title><rect x="59.6713%" y="181" width="0.3189%" height="15" fill="rgb(219,56,2)" fg:x="2849814777" fg:w="15231882"/><text x="59.9213%" y="191.50"></text></g><g><title>_PyVectorcall_FunctionInline{inlined} (37,139,598 cycles, 0.78%)</title><rect x="60.5233%" y="165" width="0.7777%" height="15" fill="rgb(233,0,4)" fg:x="2890505216" fg:w="37139598"/><text x="60.7733%" y="175.50"></text></g><g><title>_PyFrame_Initialize{inlined} (14,034,937 cycles, 0.29%)</title><rect x="61.8348%" y="85" width="0.2939%" height="15" fill="rgb(235,30,7)" fg:x="2953142597" fg:w="14034937"/><text x="62.0848%" y="95.50"></text></g><g><title>_PyEvalFramePushAndInit{inlined} (41,773,106 cycles, 0.87%)</title><rect x="61.8348%" y="101" width="0.8747%" height="15" fill="rgb(250,79,13)" fg:x="2953142597" fg:w="41773106"/><text x="62.0848%" y="111.50"></text></g><g><title>initialize_locals.lto_priv.0{python3.14} (19,164,472 cycles, 0.40%)</title><rect x="62.3082%" y="85" width="0.4013%" height="15" fill="rgb(211,146,34)" fg:x="2975751231" fg:w="19164472"/><text x="62.5582%" y="95.50"></text></g><g><title>_PyEval_Vector{inlined} (50,740,084 cycles, 1.06%)</title><rect x="61.7011%" y="117" width="1.0624%" height="15" fill="rgb(228,22,38)" fg:x="2946757535" fg:w="50740084"/><text x="61.9511%" y="127.50"></text></g><g><title>PyStackRef_AsPyObjectSteal{inlined} (11,145,032 cycles, 0.23%)</title><rect x="64.6231%" y="85" width="0.2334%" height="15" fill="rgb(235,168,5)" fg:x="3086304064" fg:w="11145032"/><text x="64.8731%" y="95.50"></text></g><g><title>_Py_NewRef{inlined} (9,853,676 cycles, 0.21%)</title><rect x="64.6501%" y="69" width="0.2063%" height="15" fill="rgb(221,155,16)" fg:x="3087595420" fg:w="9853676"/><text x="64.9001%" y="79.50"></text></g><g><title>Py_INCREF{inlined} (9,853,676 cycles, 0.21%)</title><rect x="64.6501%" y="53" width="0.2063%" height="15" fill="rgb(215,215,53)" fg:x="3087595420" fg:w="9853676"/><text x="64.9001%" y="63.50"></text></g><g><title>PyStackRef_MakeHeapSafe{inlined} (24,516,178 cycles, 0.51%)</title><rect x="64.9373%" y="85" width="0.5133%" height="15" fill="rgb(223,4,10)" fg:x="3101312022" fg:w="24516178"/><text x="65.1873%" y="95.50"></text></g><g><title>PyStackRef_IsHeapSafe{inlined} (24,516,178 cycles, 0.51%)</title><rect x="64.9373%" y="69" width="0.5133%" height="15" fill="rgb(234,103,6)" fg:x="3101312022" fg:w="24516178"/><text x="65.1873%" y="79.50"></text></g><g><title>_PyFrame_GetStackPointer{inlined} (34,552,050 cycles, 0.72%)</title><rect x="65.5588%" y="85" width="0.7235%" height="15" fill="rgb(227,97,0)" fg:x="3130992196" fg:w="34552050"/><text x="65.8088%" y="95.50"></text></g><g><title>_PyEval_FrameClearAndPop{python3.14} (31,968,878 cycles, 0.67%)</title><rect x="65.6128%" y="69" width="0.6694%" height="15" fill="rgb(234,150,53)" fg:x="3133575368" fg:w="31968878"/><text x="65.8628%" y="79.50"></text></g><g><title>clear_thread_frame{inlined} (12,712,442 cycles, 0.27%)</title><rect x="66.0161%" y="53" width="0.2662%" height="15" fill="rgb(228,201,54)" fg:x="3152831804" fg:w="12712442"/><text x="66.2661%" y="63.50"></text></g><g><title>_PyFrame_ClearExceptCode{inlined} (11,421,252 cycles, 0.24%)</title><rect x="66.0431%" y="37" width="0.2391%" height="15" fill="rgb(222,22,37)" fg:x="3154122994" fg:w="11421252"/><text x="66.2931%" y="47.50"></text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (171,851,153 cycles, 3.60%)</title><rect x="62.7636%" y="101" width="3.5983%" height="15" fill="rgb(237,53,32)" fg:x="2997497619" fg:w="171851153"/><text x="63.0136%" y="111.50">_PyE..</text></g><g><title>py::BaseCursor.closed:/root/bench/src/stacks/python/venv/lib/python3.14/site-packages/psycopg/_cursor_base.py{jit} (182,123,178 cycles, 3.81%)</title><rect x="62.7636%" y="117" width="3.8134%" height="15" fill="rgb(233,25,53)" fg:x="2997497619" fg:w="182123178"/><text x="63.0136%" y="127.50">py::..</text></g><g><title>_PyEval_FrameClearAndPop{python3.14} (10,272,025 cycles, 0.22%)</title><rect x="66.3619%" y="101" width="0.2151%" height="15" fill="rgb(210,40,34)" fg:x="3169348772" fg:w="10272025"/><text x="66.6119%" y="111.50"></text></g><g><title>_PyFunction_Vectorcall{python3.14} (261,493,926 cycles, 5.48%)</title><rect x="61.3009%" y="133" width="5.4753%" height="15" fill="rgb(241,220,44)" fg:x="2927644814" fg:w="261493926"/><text x="61.5509%" y="143.50">_PyFunc..</text></g><g><title>_PyObject_GenericGetAttrWithDict{python3.14} (493,521,287 cycles, 10.33%)</title><rect x="56.6561%" y="229" width="10.3337%" height="15" fill="rgb(235,28,35)" fg:x="2705816115" fg:w="493521287"/><text x="56.9061%" y="239.50">_PyObject_Gener..</text></g><g><title>property_descr_get.lto_priv.0{python3.14} (329,181,408 cycles, 6.89%)</title><rect x="60.0972%" y="213" width="6.8926%" height="15" fill="rgb(210,56,17)" fg:x="2870155994" fg:w="329181408"/><text x="60.3472%" y="223.50">property_..</text></g><g><title>PyObject_CallOneArg{inlined} (326,597,602 cycles, 6.84%)</title><rect x="60.1513%" y="197" width="6.8385%" height="15" fill="rgb(224,130,29)" fg:x="2872739800" fg:w="326597602"/><text x="60.4013%" y="207.50">PyObject_..</text></g><g><title>_PyObject_VectorcallTstate{inlined} (312,705,208 cycles, 6.55%)</title><rect x="60.4422%" y="181" width="6.5476%" height="15" fill="rgb(235,212,8)" fg:x="2886632194" fg:w="312705208"/><text x="60.6922%" y="191.50">_PyObject..</text></g><g><title>_Py_CheckFunctionResult{inlined} (271,692,588 cycles, 5.69%)</title><rect x="61.3009%" y="165" width="5.6889%" height="15" fill="rgb(223,33,50)" fg:x="2927644814" fg:w="271692588"/><text x="61.5509%" y="175.50">_Py_Che..</text></g><g><title>_PyErr_Occurred{inlined} (271,692,588 cycles, 5.69%)</title><rect x="61.3009%" y="149" width="5.6889%" height="15" fill="rgb(219,149,13)" fg:x="2927644814" fg:w="271692588"/><text x="61.5509%" y="159.50">_PyErr_..</text></g><g><title>__pyx_getprop_9psycopg_c_2pq_8PGresult_status{pq.cpython-314-x86_64-linux-gnu.so} (16,472,737 cycles, 0.34%)</title><rect x="67.1247%" y="229" width="0.3449%" height="15" fill="rgb(250,156,29)" fg:x="3205777754" fg:w="16472737"/><text x="67.3747%" y="239.50"></text></g><g><title>PyObject_GetAttr{python3.14} (550,188,932 cycles, 11.52%)</title><rect x="56.1921%" y="245" width="11.5202%" height="15" fill="rgb(216,193,19)" fg:x="2683656131" fg:w="550188932"/><text x="56.4421%" y="255.50">PyObject_GetAttr{..</text></g><g><title>PyStackRef_AsPyObjectBorrow{inlined} (16,763,803 cycles, 0.35%)</title><rect x="67.9011%" y="245" width="0.3510%" height="15" fill="rgb(216,135,14)" fg:x="3242859611" fg:w="16763803"/><text x="68.1511%" y="255.50"></text></g><g><title>PyStackRef_Borrow{inlined} (23,783,565 cycles, 0.50%)</title><rect x="68.2521%" y="245" width="0.4980%" height="15" fill="rgb(241,47,5)" fg:x="3259623414" fg:w="23783565"/><text x="68.5021%" y="255.50"></text></g><g><title>PyStackRef_DUP{inlined} (26,965,531 cycles, 0.56%)</title><rect x="68.7501%" y="245" width="0.5646%" height="15" fill="rgb(233,42,35)" fg:x="3283406979" fg:w="26965531"/><text x="69.0001%" y="255.50"></text></g><g><title>_Py_INCREF_MORTAL{inlined} (18,001,386 cycles, 0.38%)</title><rect x="68.9378%" y="229" width="0.3769%" height="15" fill="rgb(231,13,6)" fg:x="3292371124" fg:w="18001386"/><text x="69.1878%" y="239.50"></text></g><g><title>PyStackRef_MakeHeapSafe{inlined} (10,325,636 cycles, 0.22%)</title><rect x="69.4229%" y="245" width="0.2162%" height="15" fill="rgb(207,181,40)" fg:x="3315537235" fg:w="10325636"/><text x="69.6729%" y="255.50"></text></g><g><title>PyType_IsSubtype{inlined} (33,208,787 cycles, 0.70%)</title><rect x="70.6652%" y="197" width="0.6953%" height="15" fill="rgb(254,173,49)" fg:x="3374867540" fg:w="33208787"/><text x="70.9152%" y="207.50"></text></g><g><title>is_subtype_with_mro{inlined} (33,208,787 cycles, 0.70%)</title><rect x="70.6652%" y="181" width="0.6953%" height="15" fill="rgb(221,1,38)" fg:x="3374867540" fg:w="33208787"/><text x="70.9152%" y="191.50"></text></g><g><title>PyObject_RichCompare{python3.14} (60,300,528 cycles, 1.26%)</title><rect x="70.2598%" y="229" width="1.2626%" height="15" fill="rgb(206,124,46)" fg:x="3355506660" fg:w="60300528"/><text x="70.5098%" y="239.50"></text></g><g><title>do_richcompare{inlined} (46,103,567 cycles, 0.97%)</title><rect x="70.5571%" y="213" width="0.9653%" height="15" fill="rgb(249,21,11)" fg:x="3369703621" fg:w="46103567"/><text x="70.8071%" y="223.50"></text></g><g><title>Py_DECREF_MORTAL{inlined} (30,664,686 cycles, 0.64%)</title><rect x="71.5224%" y="229" width="0.6421%" height="15" fill="rgb(222,201,40)" fg:x="3415807188" fg:w="30664686"/><text x="71.7724%" y="239.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (128,214,109 cycles, 2.68%)</title><rect x="69.6391%" y="245" width="2.6846%" height="15" fill="rgb(235,61,29)" fg:x="3325862871" fg:w="128214109"/><text x="69.8891%" y="255.50">Py..</text></g><g><title>_PyFrame_ClearExceptCode{inlined} (33,321,344 cycles, 0.70%)</title><rect x="72.6481%" y="197" width="0.6977%" height="15" fill="rgb(219,207,3)" fg:x="3469566760" fg:w="33321344"/><text x="72.8981%" y="207.50"></text></g><g><title>_PyFrame_ClearLocals{inlined} (33,321,344 cycles, 0.70%)</title><rect x="72.6481%" y="181" width="0.6977%" height="15" fill="rgb(222,56,46)" fg:x="3469566760" fg:w="33321344"/><text x="72.8981%" y="191.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (16,555,661 cycles, 0.35%)</title><rect x="72.9991%" y="165" width="0.3467%" height="15" fill="rgb(239,76,54)" fg:x="3486332443" fg:w="16555661"/><text x="73.2491%" y="175.50"></text></g><g><title>Py_DECREF_MORTAL{inlined} (12,810,582 cycles, 0.27%)</title><rect x="73.0775%" y="149" width="0.2682%" height="15" fill="rgb(231,124,27)" fg:x="3490077522" fg:w="12810582"/><text x="73.3275%" y="159.50"></text></g><g><title>_PyFrame_GetStackPointer{inlined} (51,329,211 cycles, 1.07%)</title><rect x="72.4048%" y="245" width="1.0748%" height="15" fill="rgb(249,195,6)" fg:x="3457948576" fg:w="51329211"/><text x="72.6548%" y="255.50"></text></g><g><title>_PyEval_FrameClearAndPop{python3.14} (50,037,909 cycles, 1.05%)</title><rect x="72.4318%" y="229" width="1.0477%" height="15" fill="rgb(237,174,47)" fg:x="3459239878" fg:w="50037909"/><text x="72.6818%" y="239.50"></text></g><g><title>clear_thread_frame{inlined} (46,167,958 cycles, 0.97%)</title><rect x="72.5129%" y="213" width="0.9667%" height="15" fill="rgb(206,201,31)" fg:x="3463109829" fg:w="46167958"/><text x="72.7629%" y="223.50"></text></g><g><title>_PyFrame_SetStackPointer{inlined} (12,942,618 cycles, 0.27%)</title><rect x="73.4796%" y="245" width="0.2710%" height="15" fill="rgb(231,57,52)" fg:x="3509277787" fg:w="12942618"/><text x="73.7296%" y="255.50"></text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (1,298,374,085 cycles, 27.19%)</title><rect x="46.9905%" y="261" width="27.1862%" height="15" fill="rgb(248,177,22)" fg:x="2244197585" fg:w="1298374085"/><text x="47.2405%" y="271.50">_PyEval_EvalFrameDefault{python3.14}</text></g><g><title>py::BaseCursor._check_result_for_fetch:/root/bench/src/stacks/python/venv/lib/python3.14/site-packages/psycopg/_cursor_base.py{jit} (1,353,352,113 cycles, 28.34%)</title><rect x="45.9703%" y="277" width="28.3374%" height="15" fill="rgb(215,211,37)" fg:x="2195477611" fg:w="1353352113"/><text x="46.2203%" y="287.50">py::BaseCursor._check_result_for_fetch:/root/b..</text></g><g><title>PyObject_IsTrue{python3.14} (35,739,721 cycles, 0.75%)</title><rect x="74.3885%" y="261" width="0.7483%" height="15" fill="rgb(241,128,51)" fg:x="3552689840" fg:w="35739721"/><text x="74.6385%" y="271.50"></text></g><g><title>PyStackRef_Borrow{inlined} (21,725,478 cycles, 0.45%)</title><rect x="80.9718%" y="245" width="0.4549%" height="15" fill="rgb(227,165,31)" fg:x="3867095027" fg:w="21725478"/><text x="81.2218%" y="255.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (11,404,774 cycles, 0.24%)</title><rect x="81.5891%" y="245" width="0.2388%" height="15" fill="rgb(228,167,24)" fg:x="3896578152" fg:w="11404774"/><text x="81.8391%" y="255.50"></text></g><g><title>_PyFrame_GetStackPointer{inlined} (34,361,257 cycles, 0.72%)</title><rect x="81.8549%" y="245" width="0.7195%" height="15" fill="rgb(228,143,12)" fg:x="3909274578" fg:w="34361257"/><text x="82.1049%" y="255.50"></text></g><g><title>_PyEval_FrameClearAndPop{python3.14} (31,783,387 cycles, 0.67%)</title><rect x="81.9089%" y="229" width="0.6655%" height="15" fill="rgb(249,149,8)" fg:x="3911852448" fg:w="31783387"/><text x="82.1589%" y="239.50"></text></g><g><title>clear_thread_frame{inlined} (19,141,077 cycles, 0.40%)</title><rect x="82.1736%" y="213" width="0.4008%" height="15" fill="rgb(243,35,44)" fg:x="3924494758" fg:w="19141077"/><text x="82.4236%" y="223.50"></text></g><g><title>_PyFrame_ClearExceptCode{inlined} (12,698,440 cycles, 0.27%)</title><rect x="82.3085%" y="197" width="0.2659%" height="15" fill="rgb(246,89,9)" fg:x="3930937395" fg:w="12698440"/><text x="82.5585%" y="207.50"></text></g><g><title>py::Cursor._fetch_pipeline:/root/bench/src/stacks/python/venv/lib/python3.14/site-packages/psycopg/cursor.py{jit} (415,150,082 cycles, 8.69%)</title><rect x="74.3077%" y="277" width="8.6927%" height="15" fill="rgb(233,213,13)" fg:x="3548829724" fg:w="415150082"/><text x="74.5577%" y="287.50">py::Cursor._..</text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (375,550,245 cycles, 7.86%)</title><rect x="75.1369%" y="261" width="7.8635%" height="15" fill="rgb(233,141,41)" fg:x="3588429561" fg:w="375550245"/><text x="75.3869%" y="271.50">_PyEval_Eva..</text></g><g><title>_PyFunction_Vectorcall{python3.14} (2,167,636,658 cycles, 45.39%)</title><rect x="39.1948%" y="293" width="45.3874%" height="15" fill="rgb(239,167,4)" fg:x="1871886830" fg:w="2167636658"/><text x="39.4448%" y="303.50">_PyFunction_Vectorcall{python3.14}</text></g><g><title>py_trampoline_evaluator.lto_priv.0{python3.14} (75,543,682 cycles, 1.58%)</title><rect x="83.0004%" y="277" width="1.5818%" height="15" fill="rgb(209,217,16)" fg:x="3963979806" fg:w="75543682"/><text x="83.2504%" y="287.50"></text></g><g><title>initialize_locals.lto_priv.0{python3.14} (34,373,619 cycles, 0.72%)</title><rect x="84.5822%" y="293" width="0.7197%" height="15" fill="rgb(219,88,35)" fg:x="4039523488" fg:w="34373619"/><text x="84.8322%" y="303.50"></text></g><g><title>PyObject_Vectorcall{python3.14} (2,300,441,974 cycles, 48.17%)</title><rect x="37.3731%" y="357" width="48.1682%" height="15" fill="rgb(220,193,23)" fg:x="1784885478" fg:w="2300441974"/><text x="37.6231%" y="367.50">PyObject_Vectorcall{python3.14}</text></g><g><title>_PyObject_VectorcallTstate{inlined} (2,294,080,772 cycles, 48.03%)</title><rect x="37.5063%" y="341" width="48.0350%" height="15" fill="rgb(230,90,52)" fg:x="1791246680" fg:w="2294080772"/><text x="37.7563%" y="351.50">_PyObject_VectorcallTstate{inlined}</text></g><g><title>_Py_CheckFunctionResult{inlined} (2,219,902,433 cycles, 46.48%)</title><rect x="39.0595%" y="325" width="46.4818%" height="15" fill="rgb(252,106,19)" fg:x="1865425019" fg:w="2219902433"/><text x="39.3095%" y="335.50">_Py_CheckFunctionResult{inlined}</text></g><g><title>_PyErr_Occurred{inlined} (2,214,730,632 cycles, 46.37%)</title><rect x="39.1678%" y="309" width="46.3735%" height="15" fill="rgb(206,74,20)" fg:x="1870596820" fg:w="2214730632"/><text x="39.4178%" y="319.50">_PyErr_Occurred{inlined}</text></g><g><title>py_trampoline_evaluator.lto_priv.0{python3.14} (10,139,957 cycles, 0.21%)</title><rect x="85.3289%" y="293" width="0.2123%" height="15" fill="rgb(230,138,44)" fg:x="4075187495" fg:w="10139957"/><text x="85.5789%" y="303.50"></text></g><g><title>PyStackRef_AsPyObjectBorrow{inlined} (29,390,171 cycles, 0.62%)</title><rect x="85.5413%" y="357" width="0.6154%" height="15" fill="rgb(235,182,43)" fg:x="4085327452" fg:w="29390171"/><text x="85.7913%" y="367.50"></text></g><g><title>PyStackRef_Borrow{inlined} (33,353,256 cycles, 0.70%)</title><rect x="86.1566%" y="357" width="0.6984%" height="15" fill="rgb(242,16,51)" fg:x="4114717623" fg:w="33353256"/><text x="86.4066%" y="367.50"></text></g><g><title>Py_DECREF_MORTAL_SPECIALIZED{inlined} (17,992,425 cycles, 0.38%)</title><rect x="86.9091%" y="341" width="0.3767%" height="15" fill="rgb(248,9,4)" fg:x="4150653494" fg:w="17992425"/><text x="87.1591%" y="351.50"></text></g><g><title>Py_DECREF_MORTAL_SPECIALIZED{inlined} (12,826,382 cycles, 0.27%)</title><rect x="87.0173%" y="325" width="0.2686%" height="15" fill="rgb(210,31,22)" fg:x="4155819537" fg:w="12826382"/><text x="87.2673%" y="335.50"></text></g><g><title>_PyLong_ExactDealloc{inlined} (12,826,382 cycles, 0.27%)</title><rect x="87.0173%" y="309" width="0.2686%" height="15" fill="rgb(239,54,39)" fg:x="4155819537" fg:w="12826382"/><text x="87.2673%" y="319.50"></text></g><g><title>PyStackRef_CLOSE_SPECIALIZED{inlined} (28,196,697 cycles, 0.59%)</title><rect x="86.8550%" y="357" width="0.5904%" height="15" fill="rgb(230,99,41)" fg:x="4148070879" fg:w="28196697"/><text x="87.1050%" y="367.50"></text></g><g><title>PyStackRef_DUP{inlined} (11,516,825 cycles, 0.24%)</title><rect x="87.4454%" y="357" width="0.2411%" height="15" fill="rgb(253,106,12)" fg:x="4176267576" fg:w="11516825"/><text x="87.6954%" y="367.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (75,410,541 cycles, 1.58%)</title><rect x="88.0107%" y="357" width="1.5790%" height="15" fill="rgb(213,46,41)" fg:x="4203266619" fg:w="75410541"/><text x="88.2607%" y="367.50"></text></g><g><title>Py_DECREF_MORTAL{inlined} (25,683,698 cycles, 0.54%)</title><rect x="89.0520%" y="341" width="0.5378%" height="15" fill="rgb(215,133,35)" fg:x="4252993462" fg:w="25683698"/><text x="89.3020%" y="351.50"></text></g><g><title>_PyFrame_ClearExceptCode{inlined} (28,114,379 cycles, 0.59%)</title><rect x="89.9123%" y="309" width="0.5887%" height="15" fill="rgb(213,28,5)" fg:x="4294083655" fg:w="28114379"/><text x="90.1623%" y="319.50"></text></g><g><title>_PyFrame_ClearLocals{inlined} (22,947,842 cycles, 0.48%)</title><rect x="90.0205%" y="293" width="0.4805%" height="15" fill="rgb(215,77,49)" fg:x="4299250192" fg:w="22947842"/><text x="90.2705%" y="303.50"></text></g><g><title>PyStackRef_XCLOSE{inlined} (10,295,953 cycles, 0.22%)</title><rect x="90.2854%" y="277" width="0.2156%" height="15" fill="rgb(248,100,22)" fg:x="4311902081" fg:w="10295953"/><text x="90.5354%" y="287.50"></text></g><g><title>Py_DECREF_MORTAL{inlined} (10,295,953 cycles, 0.22%)</title><rect x="90.2854%" y="261" width="0.2156%" height="15" fill="rgb(208,67,9)" fg:x="4311902081" fg:w="10295953"/><text x="90.5354%" y="271.50"></text></g><g><title>_PyFrame_GetStackPointer{inlined} (46,103,337 cycles, 0.97%)</title><rect x="89.5897%" y="357" width="0.9653%" height="15" fill="rgb(219,133,21)" fg:x="4278677160" fg:w="46103337"/><text x="89.8397%" y="367.50"></text></g><g><title>_PyEval_FrameClearAndPop{python3.14} (42,229,050 cycles, 0.88%)</title><rect x="89.6709%" y="341" width="0.8842%" height="15" fill="rgb(246,46,29)" fg:x="4282551447" fg:w="42229050"/><text x="89.9209%" y="351.50"></text></g><g><title>clear_thread_frame{inlined} (34,531,962 cycles, 0.72%)</title><rect x="89.8320%" y="325" width="0.7231%" height="15" fill="rgb(246,185,52)" fg:x="4290248535" fg:w="34531962"/><text x="90.0820%" y="335.50"></text></g><g><title>_PyFunction_Vectorcall{python3.14} (10,314,365 cycles, 0.22%)</title><rect x="90.6898%" y="357" width="0.2160%" height="15" fill="rgb(252,136,11)" fg:x="4331214816" fg:w="10314365"/><text x="90.9398%" y="367.50"></text></g><g><title>_PyObjectArray_FromStackRefArray{inlined} (18,053,009 cycles, 0.38%)</title><rect x="91.2553%" y="357" width="0.3780%" height="15" fill="rgb(219,138,53)" fg:x="4358222792" fg:w="18053009"/><text x="91.5053%" y="367.50"></text></g><g><title>_PyStackRef_FromPyObjectNew{inlined} (21,740,688 cycles, 0.46%)</title><rect x="91.7681%" y="357" width="0.4552%" height="15" fill="rgb(211,51,23)" fg:x="4382714705" fg:w="21740688"/><text x="92.0181%" y="367.50"></text></g><g><title>__Pyx_NewRef{inlined} (13,819,982 cycles, 0.29%)</title><rect x="92.7584%" y="341" width="0.2894%" height="15" fill="rgb(247,221,28)" fg:x="4430007979" fg:w="13819982"/><text x="93.0084%" y="351.50"></text></g><g><title>_Py_NewRef{inlined} (13,819,982 cycles, 0.29%)</title><rect x="92.7584%" y="325" width="0.2894%" height="15" fill="rgb(251,222,45)" fg:x="4430007979" fg:w="13819982"/><text x="93.0084%" y="335.50"></text></g><g><title>Py_INCREF{inlined} (13,819,982 cycles, 0.29%)</title><rect x="92.7584%" y="309" width="0.2894%" height="15" fill="rgb(217,162,53)" fg:x="4430007979" fg:w="13819982"/><text x="93.0084%" y="319.50"></text></g><g><title>__pyx_pw_9psycopg_c_8_psycopg_11Transformer_19load_row{_psycopg.cpython-314-x86_64-linux-gnu.so} (36,676,256 cycles, 0.77%)</title><rect x="92.4642%" y="357" width="0.7680%" height="15" fill="rgb(229,93,14)" fg:x="4415957594" fg:w="36676256"/><text x="92.7142%" y="367.50"></text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (3,354,829,277 cycles, 70.25%)</title><rect x="23.0946%" y="373" width="70.2456%" height="15" fill="rgb(209,67,49)" fg:x="1102966829" fg:w="3354829277"/><text x="23.3446%" y="383.50">_PyEval_EvalFrameDefault{python3.14}</text></g><g><title>_PyLong_CompactValue{inlined} (10,305,004 cycles, 0.22%)</title><rect x="93.5565%" y="357" width="0.2158%" height="15" fill="rgb(213,87,29)" fg:x="4468122325" fg:w="10305004"/><text x="93.8065%" y="367.50"></text></g><g><title>long_add.lto_priv.0{python3.14} (18,052,963 cycles, 0.38%)</title><rect x="93.4483%" y="373" width="0.3780%" height="15" fill="rgb(205,151,52)" fg:x="4462958281" fg:w="18052963"/><text x="93.6983%" y="383.50"></text></g><g><title>py::Cursor.__next__:/root/bench/src/stacks/python/venv/lib/python3.14/site-packages/psycopg/cursor.py{jit} (3,425,072,464 cycles, 71.72%)</title><rect x="22.5855%" y="389" width="71.7164%" height="15" fill="rgb(253,215,39)" fg:x="1078652224" fg:w="3425072464"/><text x="22.8355%" y="399.50">py::Cursor.__next__:/root/bench/src/stacks/python/venv/lib/python3.14/site-packages/psycopg/cursor.py{jit}</text></g><g><title>long_dealloc.lto_priv.0{python3.14} (22,713,444 cycles, 0.48%)</title><rect x="93.8263%" y="373" width="0.4756%" height="15" fill="rgb(221,220,41)" fg:x="4481011244" fg:w="22713444"/><text x="94.0763%" y="383.50"></text></g><g><title>slot_tp_iternext.lto_priv.0{python3.14} (3,575,665,062 cycles, 74.87%)</title><rect x="19.6190%" y="469" width="74.8696%" height="15" fill="rgb(218,133,21)" fg:x="936975024" fg:w="3575665062"/><text x="19.8690%" y="479.50">slot_tp_iternext.lto_priv.0{python3.14}</text></g><g><title>vectorcall_method.lto_priv.0{python3.14} (3,566,838,027 cycles, 74.68%)</title><rect x="19.8038%" y="453" width="74.6848%" height="15" fill="rgb(221,193,43)" fg:x="945802059" fg:w="3566838027"/><text x="20.0538%" y="463.50">vectorcall_method.lto_priv.0{python3.14}</text></g><g><title>vectorcall_unbound{inlined} (3,506,462,485 cycles, 73.42%)</title><rect x="21.0680%" y="437" width="73.4206%" height="15" fill="rgb(240,128,52)" fg:x="1006177601" fg:w="3506462485"/><text x="21.3180%" y="447.50">vectorcall_unbound{inlined}</text></g><g><title>_PyObject_VectorcallTstate{inlined} (3,506,462,485 cycles, 73.42%)</title><rect x="21.0680%" y="421" width="73.4206%" height="15" fill="rgb(253,114,12)" fg:x="1006177601" fg:w="3506462485"/><text x="21.3180%" y="431.50">_PyObject_VectorcallTstate{inlined}</text></g><g><title>_PyFunction_Vectorcall{inlined} (3,497,547,246 cycles, 73.23%)</title><rect x="21.2547%" y="405" width="73.2339%" height="15" fill="rgb(215,223,47)" fg:x="1015092840" fg:w="3497547246"/><text x="21.5047%" y="415.50">_PyFunction_Vectorcall{inlined}</text></g><g><title>_PyFrame_GetStackPointer{inlined} (3,583,963,230 cycles, 75.04%)</title><rect x="19.5116%" y="485" width="75.0434%" height="15" fill="rgb(248,225,23)" fg:x="931844625" fg:w="3583963230"/><text x="19.7616%" y="495.50">_PyFrame_GetStackPointer{inlined}</text></g><g><title>address_in_range{inlined} (56,327,213 cycles, 1.18%)</title><rect x="96.2920%" y="437" width="1.1794%" height="15" fill="rgb(250,108,0)" fg:x="4598767452" fg:w="56327213"/><text x="96.5420%" y="447.50"></text></g><g><title>arena_map_is_used{inlined} (56,327,213 cycles, 1.18%)</title><rect x="96.2920%" y="421" width="1.1794%" height="15" fill="rgb(228,208,7)" fg:x="4598767452" fg:w="56327213"/><text x="96.5420%" y="431.50"></text></g><g><title>arena_map_get{inlined} (24,458,225 cycles, 0.51%)</title><rect x="96.9593%" y="405" width="0.5121%" height="15" fill="rgb(244,45,10)" fg:x="4630636440" fg:w="24458225"/><text x="97.2093%" y="415.50"></text></g><g><title>_PyObject_Free{python3.14} (84,370,833 cycles, 1.77%)</title><rect x="95.9207%" y="469" width="1.7666%" height="15" fill="rgb(207,125,25)" fg:x="4581036631" fg:w="84370833"/><text x="96.1707%" y="479.50"></text></g><g><title>pymalloc_free{inlined} (75,576,625 cycles, 1.58%)</title><rect x="96.1049%" y="453" width="1.5825%" height="15" fill="rgb(210,195,18)" fg:x="4589830839" fg:w="75576625"/><text x="96.3549%" y="463.50"></text></g><g><title>insert_to_usedpool{inlined} (10,312,799 cycles, 0.22%)</title><rect x="97.4714%" y="437" width="0.2159%" height="15" fill="rgb(249,80,12)" fg:x="4655094665" fg:w="10312799"/><text x="97.7214%" y="447.50"></text></g><g><title>PyObject_GC_UnTrack{inlined} (19,890,852 cycles, 0.42%)</title><rect x="98.2126%" y="453" width="0.4165%" height="15" fill="rgb(221,65,9)" fg:x="4690493284" fg:w="19890852"/><text x="98.4626%" y="463.50"></text></g><g><title>_PyObject_GC_UNTRACK{inlined} (19,890,852 cycles, 0.42%)</title><rect x="98.2126%" y="437" width="0.4165%" height="15" fill="rgb(235,49,36)" fg:x="4690493284" fg:w="19890852"/><text x="98.4626%" y="447.50"></text></g><g><title>_Py_Dealloc{python3.14} (201,144,128 cycles, 4.21%)</title><rect x="94.7416%" y="485" width="4.2117%" height="15" fill="rgb(225,32,20)" fg:x="4524724262" fg:w="201144128"/><text x="94.9916%" y="495.50">_Py_D..</text></g><g><title>tuple_dealloc.lto_priv.0{python3.14} (52,808,446 cycles, 1.11%)</title><rect x="97.8476%" y="469" width="1.1057%" height="15" fill="rgb(215,141,46)" fg:x="4673059944" fg:w="52808446"/><text x="98.0976%" y="479.50"></text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (4,094,419,334 cycles, 85.73%)</title><rect x="13.8142%" y="501" width="85.7316%" height="15" fill="rgb(250,160,47)" fg:x="659746574" fg:w="4094419334"/><text x="14.0642%" y="511.50">_PyEval_EvalFrameDefault{python3.14}</text></g><g><title>long_dealloc.lto_priv.0{python3.14} (25,714,712 cycles, 0.54%)</title><rect x="99.0074%" y="485" width="0.5384%" height="15" fill="rgb(216,222,40)" fg:x="4728451196" fg:w="25714712"/><text x="99.2574%" y="495.50"></text></g><g><title>long_add.lto_priv.0{python3.14} (11,446,174 cycles, 0.24%)</title><rect x="99.6540%" y="501" width="0.2397%" height="15" fill="rgb(234,217,39)" fg:x="4759330516" fg:w="11446174"/><text x="99.9040%" y="511.50"></text></g><g><title>all (4,775,856,214 cycles, 100%)</title><rect x="0.0000%" y="1077" width="100.0000%" height="15" fill="rgb(207,178,40)" fg:x="0" fg:w="4775856214"/><text x="0.2500%" y="1087.50"></text></g><g><title>python (4,775,856,214 cycles, 100.00%)</title><rect x="0.0000%" y="1061" width="100.0000%" height="15" fill="rgb(221,136,13)" fg:x="0" fg:w="4775856214"/><text x="0.2500%" y="1071.50">python</text></g><g><title>_start{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="1045" width="86.1858%" height="15" fill="rgb(249,199,10)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="1055.50">_start{python3.14}</text></g><g><title>__libc_start_main@@GLIBC_2.34{libc.so.6} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="1029" width="86.1858%" height="15" fill="rgb(249,222,13)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="1039.50">__libc_start_main@@GLIBC_2.34{libc.so.6}</text></g><g><title>call_init{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="1013" width="86.1858%" height="15" fill="rgb(244,185,38)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="1023.50">call_init{inlined}</text></g><g><title>__libc_start_call_main{libc.so.6} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="997" width="86.1858%" height="15" fill="rgb(236,202,9)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="1007.50">__libc_start_call_main{libc.so.6}</text></g><g><title>Py_BytesMain{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="981" width="86.1858%" height="15" fill="rgb(250,229,37)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="991.50">Py_BytesMain{python3.14}</text></g><g><title>Py_RunMain{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="965" width="86.1858%" height="15" fill="rgb(206,174,23)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="975.50">Py_RunMain{python3.14}</text></g><g><title>pymain_run_python{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="949" width="86.1858%" height="15" fill="rgb(211,33,43)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="959.50">pymain_run_python{inlined}</text></g><g><title>pymain_run_file{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="933" width="86.1858%" height="15" fill="rgb(245,58,50)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="943.50">pymain_run_file{inlined}</text></g><g><title>pymain_run_file_obj{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="917" width="86.1858%" height="15" fill="rgb(244,68,36)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="927.50">pymain_run_file_obj{inlined}</text></g><g><title>_PyRun_AnyFileObject{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="901" width="86.1858%" height="15" fill="rgb(232,229,15)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="911.50">_PyRun_AnyFileObject{python3.14}</text></g><g><title>_PyRun_SimpleFileObject{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="885" width="86.1858%" height="15" fill="rgb(254,30,23)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="895.50">_PyRun_SimpleFileObject{python3.14}</text></g><g><title>pyrun_file.lto_priv.0{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="869" width="86.1858%" height="15" fill="rgb(235,160,14)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="879.50">pyrun_file.lto_priv.0{python3.14}</text></g><g><title>run_mod.lto_priv.0{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="853" width="86.1858%" height="15" fill="rgb(212,155,44)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="863.50">run_mod.lto_priv.0{python3.14}</text></g><g><title>Py_DECREF{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="837" width="86.1858%" height="15" fill="rgb(226,2,50)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="847.50">Py_DECREF{inlined}</text></g><g><title>_Py_IsImmortal{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="821" width="86.1858%" height="15" fill="rgb(234,177,6)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="831.50">_Py_IsImmortal{inlined}</text></g><g><title>PyEval_EvalCode{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="805" width="86.1858%" height="15" fill="rgb(217,24,9)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="815.50">PyEval_EvalCode{python3.14}</text></g><g><title>_PyEval_Vector{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="789" width="86.1858%" height="15" fill="rgb(220,13,46)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="799.50">_PyEval_Vector{inlined}</text></g><g><title>_PyEval_EvalFrame{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="773" width="86.1858%" height="15" fill="rgb(239,221,27)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="783.50">_PyEval_EvalFrame{inlined}</text></g><g><title>py::&lt;module&gt;:/root/bench/src/stacks/python/pg.py{jit} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="757" width="86.1858%" height="15" fill="rgb(222,198,25)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="767.50">py::&lt;module&gt;:/root/bench/src/stacks/python/pg.py{jit}</text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="741" width="86.1858%" height="15" fill="rgb(211,99,13)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="751.50">_PyEval_EvalFrameDefault{python3.14}</text></g><g><title>_PyFrame_GetStackPointer{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="725" width="86.1858%" height="15" fill="rgb(232,111,31)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="735.50">_PyFrame_GetStackPointer{inlined}</text></g><g><title>PyObject_Vectorcall{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="709" width="86.1858%" height="15" fill="rgb(245,82,37)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="719.50">PyObject_Vectorcall{python3.14}</text></g><g><title>_PyObject_VectorcallTstate{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="693" width="86.1858%" height="15" fill="rgb(227,149,46)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="703.50">_PyObject_VectorcallTstate{inlined}</text></g><g><title>_Py_CheckFunctionResult{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="677" width="86.1858%" height="15" fill="rgb(218,36,50)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="687.50">_Py_CheckFunctionResult{inlined}</text></g><g><title>_PyErr_Occurred{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="661" width="86.1858%" height="15" fill="rgb(226,80,48)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="671.50">_PyErr_Occurred{inlined}</text></g><g><title>_PyFunction_Vectorcall{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="645" width="86.1858%" height="15" fill="rgb(238,224,15)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="655.50">_PyFunction_Vectorcall{python3.14}</text></g><g><title>py::main:/root/bench/src/stacks/python/pg.py{jit} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="629" width="86.1858%" height="15" fill="rgb(241,136,10)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="639.50">py::main:/root/bench/src/stacks/python/pg.py{jit}</text></g><g><title>_PyEval_EvalFrameDefault{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="613" width="86.1858%" height="15" fill="rgb(208,32,45)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="623.50">_PyEval_EvalFrameDefault{python3.14}</text></g><g><title>PyObject_Vectorcall{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="597" width="86.1858%" height="15" fill="rgb(207,135,9)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="607.50">PyObject_Vectorcall{python3.14}</text></g><g><title>_PyObject_VectorcallTstate{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="581" width="86.1858%" height="15" fill="rgb(206,86,44)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="591.50">_PyObject_VectorcallTstate{inlined}</text></g><g><title>_Py_CheckFunctionResult{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="565" width="86.1858%" height="15" fill="rgb(245,177,15)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="575.50">_Py_CheckFunctionResult{inlined}</text></g><g><title>_PyErr_Occurred{inlined} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="549" width="86.1858%" height="15" fill="rgb(206,64,50)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="559.50">_PyErr_Occurred{inlined}</text></g><g><title>_PyFunction_Vectorcall{python3.14} (4,116,111,387 cycles, 86.19%)</title><rect x="13.8142%" y="533" width="86.1858%" height="15" fill="rgb(234,36,40)" fg:x="659744827" fg:w="4116111387"/><text x="14.0642%" y="543.50">_PyFunction_Vectorcall{python3.14}</text></g><g><title>py::t3:/root/bench/src/stacks/python/pg.py{jit} (4,116,109,640 cycles, 86.19%)</title><rect x="13.8142%" y="517" width="86.1858%" height="15" fill="rgb(213,64,8)" fg:x="659746574" fg:w="4116109640"/><text x="14.0642%" y="527.50">py::t3:/root/bench/src/stacks/python/pg.py{jit}</text></g></svg></svg>

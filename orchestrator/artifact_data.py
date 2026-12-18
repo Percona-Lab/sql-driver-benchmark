@@ -32,9 +32,19 @@ NAME = {"c-libmysqlclient": "libmysqlclient 9.7", "c-mariadb-connc": "MariaDB Co
         "dotnet-dapper": "Dapper 2.1", "dotnet-efcore": "EF Core 9.0 (Pomelo)",
         "php-dbal": "Doctrine DBAL 4.6", "php-doctrine-orm": "Doctrine ORM 3.8", "php-eloquent": "Eloquent 13.43",
         "rb-sequel": "Sequel 5.110", "rb-activerecord": "ActiveRecord 8.1",
-        "rust-diesel": "Diesel 2.4", "rust-seaorm": "SeaORM 2.0"}
+        "rust-diesel": "Diesel 2.4", "rust-seaorm": "SeaORM 2.0",
+        # PostgreSQL drivers (SPEC-PG.md)
+        "c-libpq": "libpq 19", "cpp-libpqxx": "libpqxx 8.0", "go-pgx": "pgx 5.13", "go-pgx-stdlib": "pgx 5.13 (database/sql)",
+        "go-lib-pq": "lib/pq 1.12", "java-pgjdbc": "pgjdbc 42.7", "rust-postgres": "postgres crate 0.19 (Rust)",
+        "dotnet-npgsql": "Npgsql 10.0", "node-pg": "node-postgres 8.23", "node-pg-native": "node-postgres 8.23 (native)",
+        "node-postgres-js": "postgres.js 4.2", "php-pgsql": "pgsql (PHP 8.5)", "php-pdo-pgsql": "PDO_pgsql (PHP 8.5)",
+        "rb-pg": "pg 1.7 (Ruby)", "py-psycopg2": "psycopg2 2.9", "py-psycopg": "psycopg 3.3 (C)", "py-psycopg-pure": "psycopg 3.3 (pure)",
+        "py-pg8000": "pg8000 1.31", "py-asyncpg": "asyncpg 0.32 (asyncio)", "py-psycopg-async": "psycopg 3.3 async (asyncio)",
+        "rust-tokio-postgres": "tokio-postgres 0.7 (Rust)", "java-r2dbc-postgresql": "r2dbc-postgresql 1.1 (R2DBC)",
+        "perl-dbd-pg": "DBD::Pg 3.21", "odbc-psqlodbc": "psqlODBC 17"}
+NAME_PG = {"dotnet-efcore": "EF Core 10 (Npgsql)"}   # same framework, another version or provider on PostgreSQL
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from fwtax import BASE   # framework -> driver it runs on
+from fwtax import BASE, BASE_PG   # framework -> driver it runs on (MySQL / PostgreSQL)
 
 
 def sig(v, n=3):
@@ -67,8 +77,9 @@ for r in rows:
     if prefixes and not any(st.startswith(p) for p in prefixes):
         continue
     unit, div = UNIT[r["test"]]
-    o = {"server": r["server"], "stack": st, "driver": NAME.get(st, st), "lang": LANG[st.split("-")[0]],
-         "kind": "framework" if st in BASE else "driver", "base": BASE.get(st),
+    pg = r["server"].startswith("pg")
+    o = {"server": r["server"], "stack": st, "driver": (NAME_PG.get(st) if pg else None) or NAME.get(st, st), "lang": LANG[st.split("-")[0]],
+         "kind": "framework" if st in BASE else "driver", "base": (BASE_PG if pg else BASE).get(st),
          "test": r["test"], "variant": r["variant"], "config": r["config"], "unit": unit}
     if "status" in r:
         o.update(status=r["status"], reason=r["reason"], cpu=None)

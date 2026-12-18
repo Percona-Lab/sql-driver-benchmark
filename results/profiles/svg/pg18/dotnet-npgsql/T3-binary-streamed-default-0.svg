@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="1430" onload="init(evt)" viewBox="0 0 1200 1430" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="1430" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">dotnet-npgsql/T3-binary-streamed-default (PostgreSQL 18, default; sampled CPU cycles)</text><text id="details" fill="rgb(0,0,0)" x="10" y="1413.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="1413.00"> </text><svg id="frames" x="10" width="1180" total_samples="3903344536"><g><title>entry_SYSCALL_64_after_hwframe{kernel} (8,066,173 cycles, 0.21%)</title><rect x="0.0326%" y="1125" width="0.2066%" height="15" fill="rgb(227,0,7)" fg:x="1274172" fg:w="8066173"/><text x="0.2826%" y="1135.50"></text></g><g><title>do_syscall_64{kernel} (8,066,173 cycles, 0.21%)</title><rect x="0.0326%" y="1109" width="0.2066%" height="15" fill="rgb(217,0,24)" fg:x="1274172" fg:w="8066173"/><text x="0.2826%" y="1119.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (8,115,489 cycles, 0.21%)</title><rect x="0.0326%" y="1189" width="0.2079%" height="15" fill="rgb(221,193,54)" fg:x="1274172" fg:w="8115489"/><text x="0.2826%" y="1199.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (8,115,489 cycles, 0.21%)</title><rect x="0.0326%" y="1173" width="0.2079%" height="15" fill="rgb(248,212,6)" fg:x="1274172" fg:w="8115489"/><text x="0.2826%" y="1183.50"></text></g><g><title>[unknown]{libcoreclr.so} (8,115,489 cycles, 0.21%)</title><rect x="0.0326%" y="1157" width="0.2079%" height="15" fill="rgb(208,68,35)" fg:x="1274172" fg:w="8115489"/><text x="0.2826%" y="1167.50"></text></g><g><title>__sched_yield{libc.so.6} (8,115,489 cycles, 0.21%)</title><rect x="0.0326%" y="1141" width="0.2079%" height="15" fill="rgb(232,128,0)" fg:x="1274172" fg:w="8115489"/><text x="0.2826%" y="1151.50"></text></g><g><title>.NET_TP_Worker (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1365" width="0.2410%" height="15" fill="rgb(207,160,47)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1375.50"></text></g><g><title>__GI___clone3{libc.so.6} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1349" width="0.2410%" height="15" fill="rgb(228,23,34)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1359.50"></text></g><g><title>start_thread{libc.so.6} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1333" width="0.2410%" height="15" fill="rgb(218,30,26)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1343.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1317" width="0.2410%" height="15" fill="rgb(220,122,19)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1327.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1301" width="0.2410%" height="15" fill="rgb(250,228,42)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1311.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1285" width="0.2410%" height="15" fill="rgb(240,193,28)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1295.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1269" width="0.2410%" height="15" fill="rgb(216,20,37)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1279.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1253" width="0.2410%" height="15" fill="rgb(206,188,39)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1263.50"></text></g><g><title>[unknown]{libcoreclr.so} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1237" width="0.2410%" height="15" fill="rgb(217,207,13)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1247.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1221" width="0.2410%" height="15" fill="rgb(231,73,38)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1231.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (9,407,119 cycles, 0.24%)</title><rect x="0.0326%" y="1205" width="0.2410%" height="15" fill="rgb(225,20,46)" fg:x="1274172" fg:w="9407119"/><text x="0.2826%" y="1215.50"></text></g><g><title>instance !0 [Npgsql] Npgsql.Internal.PgBufferedConverter`1[System.Int32]::Read(class Npgsql.Internal.PgReader)[QuickJitted]{jit} (42,184,208 cycles, 1.08%)</title><rect x="0.2736%" y="1029" width="1.0807%" height="15" fill="rgb(210,31,41)" fg:x="10681291" fg:w="42184208"/><text x="0.5236%" y="1039.50"></text></g><g><title>instance bool [Npgsql] Npgsql.NpgsqlDataReader::Read()[QuickJitted]{jit} (12,661,826 cycles, 0.32%)</title><rect x="1.3544%" y="1029" width="0.3244%" height="15" fill="rgb(221,200,47)" fg:x="52865499" fg:w="12661826"/><text x="1.6044%" y="1039.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.NpgsqlDataReader::BufferSeekToColumn(int32,int32,bool)[QuickJitted]{jit} (11,552,166 cycles, 0.30%)</title><rect x="1.6787%" y="1029" width="0.2960%" height="15" fill="rgb(226,26,5)" fg:x="65527325" fg:w="11552166"/><text x="1.9287%" y="1039.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::Commit()[QuickJitted]{jit} (26,944,065 cycles, 0.69%)</title><rect x="1.9747%" y="1029" width="0.6903%" height="15" fill="rgb(249,33,26)" fg:x="77079491" fg:w="26944065"/><text x="2.2247%" y="1039.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::EndRead()[QuickJitted]{jit} (10,230,183 cycles, 0.26%)</title><rect x="2.6650%" y="1029" width="0.2621%" height="15" fill="rgb(235,183,28)" fg:x="104023556" fg:w="10230183"/><text x="2.9150%" y="1039.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::Init(int32,valuetype Npgsql.Internal.DataFormat,bool)[QuickJitted]{jit} (18,144,271 cycles, 0.46%)</title><rect x="2.9271%" y="1029" width="0.4648%" height="15" fill="rgb(221,5,38)" fg:x="114253739" fg:w="18144271"/><text x="3.1771%" y="1039.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::StartRead(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (19,044,324 cycles, 0.49%)</title><rect x="3.3919%" y="1029" width="0.4879%" height="15" fill="rgb(247,18,42)" fg:x="132398010" fg:w="19044324"/><text x="3.6419%" y="1039.50"></text></g><g><title>instance !0 [Npgsql] Npgsql.Internal.Converters.Int4Converter`1[System.Int32]::ReadCore(class Npgsql.Internal.PgReader)[QuickJitted]{jit} (27,676,219 cycles, 0.71%)</title><rect x="7.1630%" y="1013" width="0.7090%" height="15" fill="rgb(241,131,45)" fg:x="279596107" fg:w="27676219"/><text x="7.4130%" y="1023.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (11,678,042 cycles, 0.30%)</title><rect x="8.7231%" y="981" width="0.2992%" height="15" fill="rgb(249,31,29)" fg:x="340492140" fg:w="11678042"/><text x="8.9731%" y="991.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (25,272,198 cycles, 0.65%)</title><rect x="11.3885%" y="949" width="0.6474%" height="15" fill="rgb(225,111,53)" fg:x="444532752" fg:w="25272198"/><text x="11.6385%" y="959.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (22,888,390 cycles, 0.59%)</title><rect x="12.0360%" y="949" width="0.5864%" height="15" fill="rgb(238,160,17)" fg:x="469804950" fg:w="22888390"/><text x="12.2860%" y="959.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (147,939,238 cycles, 3.79%)</title><rect x="9.0876%" y="965" width="3.7901%" height="15" fill="rgb(214,148,48)" fg:x="354721535" fg:w="147939238"/><text x="9.3376%" y="975.50">inst..</text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (18,290,506 cycles, 0.47%)</title><rect x="12.8777%" y="965" width="0.4686%" height="15" fill="rgb(232,36,49)" fg:x="502660773" fg:w="18290506"/><text x="13.1277%" y="975.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::CheckBounds(int32)[QuickJitted]{jit} (28,152,515 cycles, 0.72%)</title><rect x="13.3463%" y="965" width="0.7212%" height="15" fill="rgb(209,103,24)" fg:x="520951279" fg:w="28152515"/><text x="13.5963%" y="975.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (20,230,140 cycles, 0.52%)</title><rect x="14.0675%" y="965" width="0.5183%" height="15" fill="rgb(229,88,8)" fg:x="549103794" fg:w="20230140"/><text x="14.3175%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::ReadInt32()[QuickJitted]{jit} (227,421,941 cycles, 5.83%)</title><rect x="9.0223%" y="981" width="5.8263%" height="15" fill="rgb(213,181,19)" fg:x="352170182" fg:w="227421941"/><text x="9.2723%" y="991.50">instanc..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::CheckBounds(int32)[QuickJitted]{jit} (10,258,189 cycles, 0.26%)</title><rect x="14.5858%" y="965" width="0.2628%" height="15" fill="rgb(254,191,54)" fg:x="569333934" fg:w="10258189"/><text x="14.8358%" y="975.50"></text></g><g><title>instance !0 [Npgsql] Npgsql.Internal.Converters.Int4Converter`1[System.Int32]::ReadCore(class Npgsql.Internal.PgReader)[QuickJitted]{jit} (253,529,194 cycles, 6.50%)</title><rect x="8.6908%" y="997" width="6.4952%" height="15" fill="rgb(241,83,37)" fg:x="339230998" fg:w="253529194"/><text x="8.9408%" y="1007.50">instance ..</text></g><g><title>int32 [System.Private.CoreLib] System.Int32::CreateChecked(!!0)[QuickJitted]{jit} (9,349,232 cycles, 0.24%)</title><rect x="14.9464%" y="981" width="0.2395%" height="15" fill="rgb(233,36,39)" fg:x="583410960" fg:w="9349232"/><text x="15.1964%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (14,294,548 cycles, 0.37%)</title><rect x="16.0704%" y="965" width="0.3662%" height="15" fill="rgb(226,3,54)" fg:x="627281514" fg:w="14294548"/><text x="16.3204%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::get_FieldOffset()[QuickJitted]{jit} (52,452,949 cycles, 1.34%)</title><rect x="15.6130%" y="981" width="1.3438%" height="15" fill="rgb(245,192,40)" fg:x="609428862" fg:w="52452949"/><text x="15.8630%" y="991.50"></text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (20,305,749 cycles, 0.52%)</title><rect x="16.4366%" y="965" width="0.5202%" height="15" fill="rgb(238,167,29)" fg:x="641576062" fg:w="20305749"/><text x="16.6866%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (10,181,418 cycles, 0.26%)</title><rect x="16.6959%" y="949" width="0.2608%" height="15" fill="rgb(232,182,51)" fg:x="651700393" fg:w="10181418"/><text x="16.9459%" y="959.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_FieldAtStart()[QuickJitted]{jit} (118,421,112 cycles, 3.03%)</title><rect x="15.1860%" y="997" width="3.0338%" height="15" fill="rgb(231,60,39)" fg:x="592760192" fg:w="118421112"/><text x="15.4360%" y="1007.50">ins..</text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (49,299,493 cycles, 1.26%)</title><rect x="16.9568%" y="981" width="1.2630%" height="15" fill="rgb(208,69,12)" fg:x="661881811" fg:w="49299493"/><text x="17.2068%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::ReadInt32()[QuickJitted]{jit} (15,213,830 cycles, 0.39%)</title><rect x="18.2198%" y="997" width="0.3898%" height="15" fill="rgb(235,93,37)" fg:x="711181304" fg:w="15213830"/><text x="18.4698%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::get_FieldOffset()[QuickJitted]{jit} (45,665,266 cycles, 1.17%)</title><rect x="18.6096%" y="997" width="1.1699%" height="15" fill="rgb(213,116,39)" fg:x="726395134" fg:w="45665266"/><text x="18.8596%" y="1007.50"></text></g><g><title>instance !0 [Npgsql] Npgsql.Internal.PgBufferedConverter`1[System.Int32]::Read(class Npgsql.Internal.PgReader)[QuickJitted]{jit} (472,453,734 cycles, 12.10%)</title><rect x="7.8720%" y="1013" width="12.1038%" height="15" fill="rgb(222,207,29)" fg:x="307272326" fg:w="472453734"/><text x="8.1220%" y="1023.50">instance !0 [Npgsq..</text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::ShouldBuffer(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (19,019,776 cycles, 0.49%)</title><rect x="19.9758%" y="1013" width="0.4873%" height="15" fill="rgb(206,96,30)" fg:x="779726060" fg:w="19019776"/><text x="20.2258%" y="1023.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_FieldAtStart()[QuickJitted]{jit} (21,649,065 cycles, 0.55%)</title><rect x="20.4631%" y="1013" width="0.5546%" height="15" fill="rgb(218,138,4)" fg:x="798745836" fg:w="21649065"/><text x="20.7131%" y="1023.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_Initialized()[QuickJitted]{jit} (27,870,720 cycles, 0.71%)</title><rect x="21.0177%" y="1013" width="0.7140%" height="15" fill="rgb(250,191,14)" fg:x="820394901" fg:w="27870720"/><text x="21.2677%" y="1023.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_StreamActive()[QuickJitted]{jit} (29,163,033 cycles, 0.75%)</title><rect x="21.7318%" y="1013" width="0.7471%" height="15" fill="rgb(239,60,40)" fg:x="848265621" fg:w="29163033"/><text x="21.9818%" y="1023.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (30,359,702 cycles, 0.78%)</title><rect x="23.0924%" y="997" width="0.7778%" height="15" fill="rgb(206,27,48)" fg:x="901374960" fg:w="30359702"/><text x="23.3424%" y="1007.50"></text></g><g><title>[unknown]{libcoreclr.so} (10,104,810 cycles, 0.26%)</title><rect x="24.2916%" y="853" width="0.2589%" height="15" fill="rgb(225,35,8)" fg:x="948185694" fg:w="10104810"/><text x="24.5416%" y="863.50"></text></g><g><title>[unknown]{libcoreclr.so} (10,104,810 cycles, 0.26%)</title><rect x="24.2916%" y="837" width="0.2589%" height="15" fill="rgb(250,213,24)" fg:x="948185694" fg:w="10104810"/><text x="24.5416%" y="847.50"></text></g><g><title>[unknown]{libcoreclr.so} (10,104,810 cycles, 0.26%)</title><rect x="24.2916%" y="821" width="0.2589%" height="15" fill="rgb(247,123,22)" fg:x="948185694" fg:w="10104810"/><text x="24.5416%" y="831.50"></text></g><g><title>[unknown]{libcoreclr.so} (27,733,972 cycles, 0.71%)</title><rect x="23.9379%" y="981" width="0.7105%" height="15" fill="rgb(231,138,38)" fg:x="934378074" fg:w="27733972"/><text x="24.1879%" y="991.50"></text></g><g><title>[unknown]{libcoreclr.so} (25,210,481 cycles, 0.65%)</title><rect x="24.0025%" y="965" width="0.6459%" height="15" fill="rgb(231,145,46)" fg:x="936901565" fg:w="25210481"/><text x="24.2525%" y="975.50"></text></g><g><title>[unknown]{libcoreclr.so} (22,754,492 cycles, 0.58%)</title><rect x="24.0655%" y="949" width="0.5829%" height="15" fill="rgb(251,118,11)" fg:x="939357554" fg:w="22754492"/><text x="24.3155%" y="959.50"></text></g><g><title>[unknown]{libcoreclr.so} (21,507,916 cycles, 0.55%)</title><rect x="24.0974%" y="933" width="0.5510%" height="15" fill="rgb(217,147,25)" fg:x="940604130" fg:w="21507916"/><text x="24.3474%" y="943.50"></text></g><g><title>[unknown]{libcoreclr.so} (18,997,477 cycles, 0.49%)</title><rect x="24.1617%" y="917" width="0.4867%" height="15" fill="rgb(247,81,37)" fg:x="943114569" fg:w="18997477"/><text x="24.4117%" y="927.50"></text></g><g><title>[unknown]{libcoreclr.so} (15,193,685 cycles, 0.39%)</title><rect x="24.2592%" y="901" width="0.3892%" height="15" fill="rgb(209,12,38)" fg:x="946918361" fg:w="15193685"/><text x="24.5092%" y="911.50"></text></g><g><title>[unknown]{libcoreclr.so} (13,926,352 cycles, 0.36%)</title><rect x="24.2916%" y="885" width="0.3568%" height="15" fill="rgb(227,1,9)" fg:x="948185694" fg:w="13926352"/><text x="24.5416%" y="895.50"></text></g><g><title>[unknown]{libcoreclr.so} (13,926,352 cycles, 0.36%)</title><rect x="24.2916%" y="869" width="0.3568%" height="15" fill="rgb(248,47,43)" fg:x="948185694" fg:w="13926352"/><text x="24.5416%" y="879.50"></text></g><g><title>[unknown]{libcoreclr.so} (32,853,622 cycles, 0.84%)</title><rect x="23.8702%" y="997" width="0.8417%" height="15" fill="rgb(221,10,30)" fg:x="931734662" fg:w="32853622"/><text x="24.1202%" y="1007.50"></text></g><g><title>instance class Npgsql.IBackendMessage [Npgsql] Npgsql.Internal.NpgsqlConnector::ParseResultSetMessage(class Npgsql.Internal.NpgsqlReadBuffer,valuetype Npgsql.BackendMessageCode,int32,bool)[QuickJitted]{jit} (11,494,211 cycles, 0.29%)</title><rect x="24.7770%" y="997" width="0.2945%" height="15" fill="rgb(210,229,1)" fg:x="967131778" fg:w="11494211"/><text x="25.0270%" y="1007.50"></text></g><g><title>instance class Npgsql.Internal.NpgsqlConnector [Npgsql] Npgsql.NpgsqlDataReader::get_Connector()[QuickJitted]{jit} (19,159,128 cycles, 0.49%)</title><rect x="25.0715%" y="997" width="0.4908%" height="15" fill="rgb(222,148,37)" fg:x="978625989" fg:w="19159128"/><text x="25.3215%" y="1007.50"></text></g><g><title>__tcp_cleanup_rbuf{kernel} (16,447,543 cycles, 0.42%)</title><rect x="26.5704%" y="389" width="0.4214%" height="15" fill="rgb(234,67,33)" fg:x="1037132941" fg:w="16447543"/><text x="26.8204%" y="399.50"></text></g><g><title>tcp_send_ack{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="373" width="0.3554%" height="15" fill="rgb(247,98,35)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="383.50"></text></g><g><title>__tcp_send_ack.part.0{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="357" width="0.3554%" height="15" fill="rgb(247,138,52)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="367.50"></text></g><g><title>__tcp_transmit_skb{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="341" width="0.3554%" height="15" fill="rgb(213,79,30)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="351.50"></text></g><g><title>ip_queue_xmit{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="325" width="0.3554%" height="15" fill="rgb(246,177,23)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="335.50"></text></g><g><title>__ip_queue_xmit{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="309" width="0.3554%" height="15" fill="rgb(230,62,27)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="319.50"></text></g><g><title>ip_local_out{kernel} (13,871,926 cycles, 0.36%)</title><rect x="26.6364%" y="293" width="0.3554%" height="15" fill="rgb(216,154,8)" fg:x="1039708558" fg:w="13871926"/><text x="26.8864%" y="303.50"></text></g><g><title>ip_output{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="277" width="0.2591%" height="15" fill="rgb(244,35,45)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="287.50"></text></g><g><title>ip_finish_output{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="261" width="0.2591%" height="15" fill="rgb(251,115,12)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="271.50"></text></g><g><title>__ip_finish_output{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="245" width="0.2591%" height="15" fill="rgb(240,54,50)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="255.50"></text></g><g><title>ip_finish_output2{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="229" width="0.2591%" height="15" fill="rgb(233,84,52)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="239.50"></text></g><g><title>neigh_hh_output{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="213" width="0.2591%" height="15" fill="rgb(207,117,47)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="223.50"></text></g><g><title>__dev_queue_xmit{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="197" width="0.2591%" height="15" fill="rgb(249,43,39)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="207.50"></text></g><g><title>__local_bh_enable_ip{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="181" width="0.2591%" height="15" fill="rgb(209,38,44)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="191.50"></text></g><g><title>do_softirq.part.0{kernel} (10,113,239 cycles, 0.26%)</title><rect x="26.7326%" y="165" width="0.2591%" height="15" fill="rgb(236,212,23)" fg:x="1043467245" fg:w="10113239"/><text x="26.9826%" y="175.50"></text></g><g><title>__do_softirq{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="149" width="0.2238%" height="15" fill="rgb(242,79,21)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="159.50"></text></g><g><title>handle_softirqs{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="133" width="0.2238%" height="15" fill="rgb(211,96,35)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="143.50"></text></g><g><title>net_rx_action{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="117" width="0.2238%" height="15" fill="rgb(253,215,40)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="127.50"></text></g><g><title>__napi_poll{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="101" width="0.2238%" height="15" fill="rgb(211,81,21)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="111.50"></text></g><g><title>process_backlog{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="85" width="0.2238%" height="15" fill="rgb(208,190,38)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="95.50"></text></g><g><title>__netif_receive_skb{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="69" width="0.2238%" height="15" fill="rgb(235,213,38)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="79.50"></text></g><g><title>__netif_receive_skb_one_core{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="53" width="0.2238%" height="15" fill="rgb(237,122,38)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="63.50"></text></g><g><title>ip_rcv{kernel} (8,736,040 cycles, 0.22%)</title><rect x="26.7679%" y="37" width="0.2238%" height="15" fill="rgb(244,218,35)" fg:x="1044844444" fg:w="8736040"/><text x="27.0179%" y="47.50"></text></g><g><title>inet_recvmsg{kernel} (35,567,074 cycles, 0.91%)</title><rect x="26.1135%" y="453" width="0.9112%" height="15" fill="rgb(240,68,47)" fg:x="1019299892" fg:w="35567074"/><text x="26.3635%" y="463.50"></text></g><g><title>tcp_recvmsg{kernel} (35,567,074 cycles, 0.91%)</title><rect x="26.1135%" y="437" width="0.9112%" height="15" fill="rgb(210,16,53)" fg:x="1019299892" fg:w="35567074"/><text x="26.3635%" y="447.50"></text></g><g><title>tcp_recvmsg_locked{kernel} (26,543,756 cycles, 0.68%)</title><rect x="26.3447%" y="421" width="0.6800%" height="15" fill="rgb(235,124,12)" fg:x="1028323210" fg:w="26543756"/><text x="26.5947%" y="431.50"></text></g><g><title>tcp_cleanup_rbuf{kernel} (17,734,025 cycles, 0.45%)</title><rect x="26.5704%" y="405" width="0.4543%" height="15" fill="rgb(224,169,11)" fg:x="1037132941" fg:w="17734025"/><text x="26.8204%" y="415.50"></text></g><g><title>____sys_recvmsg{kernel} (36,857,216 cycles, 0.94%)</title><rect x="26.1135%" y="485" width="0.9442%" height="15" fill="rgb(250,166,2)" fg:x="1019299892" fg:w="36857216"/><text x="26.3635%" y="495.50"></text></g><g><title>sock_recvmsg{kernel} (36,857,216 cycles, 0.94%)</title><rect x="26.1135%" y="469" width="0.9442%" height="15" fill="rgb(242,216,29)" fg:x="1019299892" fg:w="36857216"/><text x="26.3635%" y="479.50"></text></g><g><title>___sys_recvmsg{kernel} (38,146,770 cycles, 0.98%)</title><rect x="26.1135%" y="501" width="0.9773%" height="15" fill="rgb(230,116,27)" fg:x="1019299892" fg:w="38146770"/><text x="26.3635%" y="511.50"></text></g><g><title>__sys_recvmsg{kernel} (40,574,082 cycles, 1.04%)</title><rect x="26.0844%" y="517" width="1.0395%" height="15" fill="rgb(228,99,48)" fg:x="1018162658" fg:w="40574082"/><text x="26.3344%" y="527.50"></text></g><g><title>SystemNative_ReceiveMessage{libSystem.Native.so} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="629" width="1.0725%" height="15" fill="rgb(253,11,6)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="639.50"></text></g><g><title>__libc_recvmsg{libc.so.6} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="613" width="1.0725%" height="15" fill="rgb(247,143,39)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="623.50"></text></g><g><title>__syscall_cancel_arch_end{libc.so.6} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="597" width="1.0725%" height="15" fill="rgb(236,97,10)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="607.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="581" width="1.0725%" height="15" fill="rgb(233,208,19)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="591.50"></text></g><g><title>do_syscall_64{kernel} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="565" width="1.0725%" height="15" fill="rgb(216,164,2)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="575.50"></text></g><g><title>x64_sys_call{kernel} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="549" width="1.0725%" height="15" fill="rgb(220,129,5)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="559.50"></text></g><g><title>__x64_sys_recvmsg{kernel} (41,864,053 cycles, 1.07%)</title><rect x="26.0844%" y="533" width="1.0725%" height="15" fill="rgb(242,17,10)" fg:x="1018162658" fg:w="41864053"/><text x="26.3344%" y="543.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (48,259,500 cycles, 1.24%)</title><rect x="26.0189%" y="741" width="1.2364%" height="15" fill="rgb(242,107,0)" fg:x="1015606751" fg:w="48259500"/><text x="26.2689%" y="751.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (48,259,500 cycles, 1.24%)</title><rect x="26.0189%" y="725" width="1.2364%" height="15" fill="rgb(251,28,31)" fg:x="1015606751" fg:w="48259500"/><text x="26.2689%" y="735.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (48,259,500 cycles, 1.24%)</title><rect x="26.0189%" y="709" width="1.2364%" height="15" fill="rgb(233,223,10)" fg:x="1015606751" fg:w="48259500"/><text x="26.2689%" y="719.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (48,259,500 cycles, 1.24%)</title><rect x="26.0189%" y="693" width="1.2364%" height="15" fill="rgb(215,21,27)" fg:x="1015606751" fg:w="48259500"/><text x="26.2689%" y="703.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (45,703,593 cycles, 1.17%)</title><rect x="26.0844%" y="677" width="1.1709%" height="15" fill="rgb(232,23,21)" fg:x="1018162658" fg:w="45703593"/><text x="26.3344%" y="687.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (45,703,593 cycles, 1.17%)</title><rect x="26.0844%" y="661" width="1.1709%" height="15" fill="rgb(244,5,23)" fg:x="1018162658" fg:w="45703593"/><text x="26.3344%" y="671.50"></text></g><g><title>[unknown]{System.Net.Sockets.dll} (45,703,593 cycles, 1.17%)</title><rect x="26.0844%" y="645" width="1.1709%" height="15" fill="rgb(226,81,46)" fg:x="1018162658" fg:w="45703593"/><text x="26.3344%" y="655.50"></text></g><g><title>instance valuetype [System.Runtime]System.Threading.Tasks.ValueTask`1&lt;class Npgsql.IBackendMessage&gt; [Npgsql] Npgsql.NpgsqlDataReader::ReadMessage(bool)[QuickJitted]{jit} (67,393,838 cycles, 1.73%)</title><rect x="25.6278%" y="933" width="1.7266%" height="15" fill="rgb(247,70,30)" fg:x="1000341714" fg:w="67393838"/><text x="25.8778%" y="943.50"></text></g><g><title>instance valuetype [System.Runtime]System.Threading.Tasks.ValueTask`1&lt;class Npgsql.IBackendMessage&gt; [Npgsql] Npgsql.Internal.NpgsqlConnector::ReadMessage(bool,valuetype Npgsql.Internal.DataRowLoadingMode)[QuickJitted]{jit} (67,393,838 cycles, 1.73%)</title><rect x="25.6278%" y="917" width="1.7266%" height="15" fill="rgb(212,68,19)" fg:x="1000341714" fg:w="67393838"/><text x="25.8778%" y="927.50"></text></g><g><title>instance valuetype [System.Runtime]System.Threading.Tasks.ValueTask`1&lt;class Npgsql.IBackendMessage&gt; [Npgsql] Npgsql.Internal.NpgsqlConnector::ReadMessageLong(bool,valuetype Npgsql.Internal.DataRowLoadingMode,bool,bool)[QuickJitted]{jit} (67,393,838 cycles, 1.73%)</title><rect x="25.6278%" y="901" width="1.7266%" height="15" fill="rgb(240,187,13)" fg:x="1000341714" fg:w="67393838"/><text x="25.8778%" y="911.50"></text></g><g><title>instance void [System.Private.CoreLib] System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder`1[System.__Canon]::Start(!!0&amp;)[QuickJitted]{jit} (67,393,838 cycles, 1.73%)</title><rect x="25.6278%" y="885" width="1.7266%" height="15" fill="rgb(223,113,26)" fg:x="1000341714" fg:w="67393838"/><text x="25.8778%" y="895.50"></text></g><g><title>void [System.Private.CoreLib] System.Runtime.CompilerServices.AsyncMethodBuilderCore::Start(!!0&amp;)[QuickJitted]{jit} (67,393,838 cycles, 1.73%)</title><rect x="25.6278%" y="869" width="1.7266%" height="15" fill="rgb(206,192,2)" fg:x="1000341714" fg:w="67393838"/><text x="25.8778%" y="879.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlConnector+&lt;ReadMessageLong&gt;d__235::MoveNext()[QuickJitted]{jit} (66,129,513 cycles, 1.69%)</title><rect x="25.6602%" y="853" width="1.6942%" height="15" fill="rgb(241,108,4)" fg:x="1001606039" fg:w="66129513"/><text x="25.9102%" y="863.50"></text></g><g><title>instance valuetype [System.Runtime]System.Threading.Tasks.ValueTask [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::Ensure(int32,bool)[QuickJitted]{jit} (57,241,326 cycles, 1.47%)</title><rect x="25.8879%" y="837" width="1.4665%" height="15" fill="rgb(247,173,49)" fg:x="1010494226" fg:w="57241326"/><text x="26.1379%" y="847.50"></text></g><g><title>instance valuetype [System.Runtime]System.Threading.Tasks.ValueTask [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::Ensure(int32,bool,bool)[QuickJitted]{jit} (55,953,940 cycles, 1.43%)</title><rect x="25.9209%" y="821" width="1.4335%" height="15" fill="rgb(224,114,35)" fg:x="1011781612" fg:w="55953940"/><text x="26.1709%" y="831.50"></text></g><g><title>valuetype [System.Runtime]System.Threading.Tasks.ValueTask [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::&lt;Ensure&gt;g__EnsureLong|54_0(class Npgsql.Internal.NpgsqlReadBuffer,int32,bool,bool)[QuickJitted]{jit} (54,670,369 cycles, 1.40%)</title><rect x="25.9538%" y="805" width="1.4006%" height="15" fill="rgb(245,159,27)" fg:x="1013065183" fg:w="54670369"/><text x="26.2038%" y="815.50"></text></g><g><title>instance void [System.Private.CoreLib] System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder::Start(!!0&amp;)[QuickJitted]{jit} (54,670,369 cycles, 1.40%)</title><rect x="25.9538%" y="789" width="1.4006%" height="15" fill="rgb(245,172,44)" fg:x="1013065183" fg:w="54670369"/><text x="26.2038%" y="799.50"></text></g><g><title>void [System.Private.CoreLib] System.Runtime.CompilerServices.AsyncMethodBuilderCore::Start(!!0&amp;)[QuickJitted]{jit} (53,418,851 cycles, 1.37%)</title><rect x="25.9858%" y="773" width="1.3685%" height="15" fill="rgb(236,23,11)" fg:x="1014316701" fg:w="53418851"/><text x="26.2358%" y="783.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer+&lt;&lt;Ensure&gt;g__EnsureLong|54_0&gt;d::MoveNext()[QuickJitted]{jit} (52,128,801 cycles, 1.34%)</title><rect x="26.0189%" y="757" width="1.3355%" height="15" fill="rgb(205,117,38)" fg:x="1015606751" fg:w="52128801"/><text x="26.2689%" y="767.50"></text></g><g><title>instance class [System.Runtime]System.Threading.Tasks.Task`1&lt;bool&gt; [Npgsql] Npgsql.NpgsqlDataReader::Read(bool,valuetype [System.Runtime]System.Threading.CancellationToken)[QuickJitted]{jit} (73,636,387 cycles, 1.89%)</title><rect x="25.5623%" y="997" width="1.8865%" height="15" fill="rgb(237,72,25)" fg:x="997785117" fg:w="73636387"/><text x="25.8123%" y="1007.50">i..</text></g><g><title>instance void [System.Private.CoreLib] System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1[System.Boolean]::Start(!!0&amp;)[QuickJitted]{jit} (73,636,387 cycles, 1.89%)</title><rect x="25.5623%" y="981" width="1.8865%" height="15" fill="rgb(244,70,9)" fg:x="997785117" fg:w="73636387"/><text x="25.8123%" y="991.50">i..</text></g><g><title>void [System.Private.CoreLib] System.Runtime.CompilerServices.AsyncMethodBuilderCore::Start(!!0&amp;)[QuickJitted]{jit} (73,636,387 cycles, 1.89%)</title><rect x="25.5623%" y="965" width="1.8865%" height="15" fill="rgb(217,125,39)" fg:x="997785117" fg:w="73636387"/><text x="25.8123%" y="975.50">v..</text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader+&lt;Read&gt;d__48::MoveNext()[QuickJitted]{jit} (73,636,387 cycles, 1.89%)</title><rect x="25.5623%" y="949" width="1.8865%" height="15" fill="rgb(235,36,10)" fg:x="997785117" fg:w="73636387"/><text x="25.8123%" y="959.50">i..</text></g><g><title>[unknown]{System.Private.CoreLib.dll} (24,273,341 cycles, 0.62%)</title><rect x="41.1576%" y="981" width="0.6219%" height="15" fill="rgb(251,123,47)" fg:x="1606524188" fg:w="24273341"/><text x="41.4076%" y="991.50"></text></g><g><title>instance class Npgsql.BackendMessages.DataRowMessage [Npgsql] Npgsql.BackendMessages.DataRowMessage::Load(int32)[QuickJitted]{jit} (17,638,351 cycles, 0.45%)</title><rect x="41.8442%" y="981" width="0.4519%" height="15" fill="rgb(221,13,13)" fg:x="1633321779" fg:w="17638351"/><text x="42.0942%" y="991.50"></text></g><g><title>instance class Npgsql.BackendMessages.DataRowMessage [Npgsql] Npgsql.BackendMessages.DataRowMessage::Load(int32)[QuickJitted]{jit} (13,791,304 cycles, 0.35%)</title><rect x="42.8356%" y="965" width="0.3533%" height="15" fill="rgb(238,131,9)" fg:x="1672019676" fg:w="13791304"/><text x="43.0856%" y="975.50"></text></g><g><title>instance void [Npgsql] Npgsql.BackendMessages.DataRowMessage::set_Length(int32)[QuickJitted]{jit} (8,790,808 cycles, 0.23%)</title><rect x="42.9637%" y="949" width="0.2252%" height="15" fill="rgb(211,50,8)" fg:x="1677020172" fg:w="8790808"/><text x="43.2137%" y="959.50"></text></g><g><title>instance class Npgsql.IBackendMessage [Npgsql] Npgsql.Internal.NpgsqlConnector::ParseResultSetMessage(class Npgsql.Internal.NpgsqlReadBuffer,valuetype Npgsql.BackendMessageCode,int32,bool)[QuickJitted]{jit} (57,779,946 cycles, 1.48%)</title><rect x="42.2960%" y="981" width="1.4803%" height="15" fill="rgb(245,182,24)" fg:x="1650960130" fg:w="57779946"/><text x="42.5460%" y="991.50"></text></g><g><title>instance void [Npgsql] Npgsql.BackendMessages.DataRowMessage::set_Length(int32)[QuickJitted]{jit} (22,929,096 cycles, 0.59%)</title><rect x="43.1889%" y="965" width="0.5874%" height="15" fill="rgb(242,14,37)" fg:x="1685810980" fg:w="22929096"/><text x="43.4389%" y="975.50"></text></g><g><title>instance class Npgsql.Internal.NpgsqlConnector [Npgsql] Npgsql.NpgsqlDataReader::get_Connector()[QuickJitted]{jit} (22,922,855 cycles, 0.59%)</title><rect x="43.7763%" y="981" width="0.5873%" height="15" fill="rgb(246,228,12)" fg:x="1708740076" fg:w="22922855"/><text x="44.0263%" y="991.50"></text></g><g><title>instance class Npgsql.Internal.NpgsqlReadBuffer [Npgsql] Npgsql.Internal.NpgsqlConnector::get_ReadBuffer()[QuickJitted]{jit} (27,024,492 cycles, 0.69%)</title><rect x="44.3636%" y="981" width="0.6923%" height="15" fill="rgb(213,55,15)" fg:x="1731662931" fg:w="27024492"/><text x="44.6136%" y="991.50"></text></g><g><title>instance int16 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt16()[QuickJitted]{jit} (41,760,418 cycles, 1.07%)</title><rect x="45.1535%" y="981" width="1.0699%" height="15" fill="rgb(209,9,3)" fg:x="1762495999" fg:w="41760418"/><text x="45.4035%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.BackendMessages.DataRowMessage::get_Length()[QuickJitted]{jit} (10,263,917 cycles, 0.26%)</title><rect x="46.2233%" y="981" width="0.2630%" height="15" fill="rgb(230,59,30)" fg:x="1804256417" fg:w="10263917"/><text x="46.4733%" y="991.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (11,235,433 cycles, 0.29%)</title><rect x="48.3006%" y="965" width="0.2878%" height="15" fill="rgb(209,121,21)" fg:x="1885339637" fg:w="11235433"/><text x="48.5506%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (36,928,463 cycles, 0.95%)</title><rect x="48.6183%" y="965" width="0.9461%" height="15" fill="rgb(220,109,13)" fg:x="1897739740" fg:w="36928463"/><text x="48.8683%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (139,715,556 cycles, 3.58%)</title><rect x="46.4863%" y="981" width="3.5794%" height="15" fill="rgb(232,18,1)" fg:x="1814520334" fg:w="139715556"/><text x="46.7363%" y="991.50">inst..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (14,501,844 cycles, 0.37%)</title><rect x="49.6942%" y="965" width="0.3715%" height="15" fill="rgb(215,41,42)" fg:x="1939734046" fg:w="14501844"/><text x="49.9442%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (48,326,024 cycles, 1.24%)</title><rect x="50.0657%" y="981" width="1.2381%" height="15" fill="rgb(224,123,36)" fg:x="1954235890" fg:w="48326024"/><text x="50.3157%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.NpgsqlDataReader::get_ColumnCount()[QuickJitted]{jit} (29,392,745 cycles, 0.75%)</title><rect x="51.3037%" y="981" width="0.7530%" height="15" fill="rgb(240,125,3)" fg:x="2002561914" fg:w="29392745"/><text x="51.5537%" y="991.50"></text></g><g><title>instance int32 [System.Private.CoreLib] System.Collections.Generic.List`1[System.ValueTuple`2[System.Int32,System.Int32]]::get_Count()[QuickJitted]{jit} (21,650,912 cycles, 0.55%)</title><rect x="52.0568%" y="981" width="0.5547%" height="15" fill="rgb(205,98,50)" fg:x="2031954659" fg:w="21650912"/><text x="52.3068%" y="991.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (13,190,251 cycles, 0.34%)</title><rect x="54.8683%" y="965" width="0.3379%" height="15" fill="rgb(205,185,37)" fg:x="2141698077" fg:w="13190251"/><text x="55.1183%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (21,583,144 cycles, 0.55%)</title><rect x="55.2062%" y="965" width="0.5529%" height="15" fill="rgb(238,207,15)" fg:x="2154888328" fg:w="21583144"/><text x="55.4562%" y="975.50"></text></g><g><title>instance uint8 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadByte()[QuickJitted]{jit} (127,989,902 cycles, 3.28%)</title><rect x="52.6114%" y="981" width="3.2790%" height="15" fill="rgb(213,199,42)" fg:x="2053605571" fg:w="127989902"/><text x="52.8614%" y="991.50">ins..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::CheckBounds(int32)[QuickJitted]{jit} (26,287,933 cycles, 0.67%)</title><rect x="55.9565%" y="981" width="0.6735%" height="15" fill="rgb(235,201,11)" fg:x="2184176078" fg:w="26287933"/><text x="56.2065%" y="991.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (48,175,832 cycles, 1.23%)</title><rect x="56.6300%" y="981" width="1.2342%" height="15" fill="rgb(207,46,11)" fg:x="2210464011" fg:w="48175832"/><text x="56.8800%" y="991.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_NestedInitialized()[QuickJitted]{jit} (15,338,589 cycles, 0.39%)</title><rect x="60.4390%" y="965" width="0.3930%" height="15" fill="rgb(241,35,35)" fg:x="2359142007" fg:w="15338589"/><text x="60.6890%" y="975.50"></text></g><g><title>instance class Npgsql.Internal.PgReader [Npgsql] Npgsql.NpgsqlDataReader::get_PgReader()[QuickJitted]{jit} (8,961,291 cycles, 0.23%)</title><rect x="60.8913%" y="965" width="0.2296%" height="15" fill="rgb(243,32,47)" fg:x="2376798850" fg:w="8961291"/><text x="61.1413%" y="975.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (13,890,803 cycles, 0.36%)</title><rect x="61.1209%" y="965" width="0.3559%" height="15" fill="rgb(247,202,23)" fg:x="2385760141" fg:w="13890803"/><text x="61.3709%" y="975.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_Initialized()[QuickJitted]{jit} (16,367,155 cycles, 0.42%)</title><rect x="62.1609%" y="949" width="0.4193%" height="15" fill="rgb(219,102,11)" fg:x="2426355987" fg:w="16367155"/><text x="62.4109%" y="959.50"></text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader::ConsumeBufferedRow()[QuickJitted]{jit} (193,049,862 cycles, 4.95%)</title><rect x="57.8642%" y="981" width="4.9458%" height="15" fill="rgb(243,110,44)" fg:x="2258639843" fg:w="193049862"/><text x="58.1142%" y="991.50">instan..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::Commit()[QuickJitted]{jit} (52,038,761 cycles, 1.33%)</title><rect x="61.4768%" y="965" width="1.3332%" height="15" fill="rgb(222,74,54)" fg:x="2399650944" fg:w="52038761"/><text x="61.7268%" y="975.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_NestedInitialized()[QuickJitted]{jit} (8,966,563 cycles, 0.23%)</title><rect x="62.5803%" y="949" width="0.2297%" height="15" fill="rgb(216,99,12)" fg:x="2442723142" fg:w="8966563"/><text x="62.8303%" y="959.50"></text></g><g><title>instance class Npgsql.Internal.NpgsqlConnector [Npgsql] Npgsql.NpgsqlDataReader::get_Connector()[QuickJitted]{jit} (12,645,310 cycles, 0.32%)</title><rect x="64.7927%" y="965" width="0.3240%" height="15" fill="rgb(226,22,26)" fg:x="2529082643" fg:w="12645310"/><text x="65.0427%" y="975.50"></text></g><g><title>instance class Npgsql.Internal.NpgsqlReadBuffer [Npgsql] Npgsql.Internal.NpgsqlConnector::get_ReadBuffer()[QuickJitted]{jit} (22,381,647 cycles, 0.57%)</title><rect x="65.1167%" y="965" width="0.5734%" height="15" fill="rgb(217,163,10)" fg:x="2541727953" fg:w="22381647"/><text x="65.3667%" y="975.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (34,735,752 cycles, 0.89%)</title><rect x="68.8355%" y="949" width="0.8899%" height="15" fill="rgb(213,25,53)" fg:x="2686887793" fg:w="34735752"/><text x="69.0855%" y="959.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (16,639,394 cycles, 0.43%)</title><rect x="69.7254%" y="949" width="0.4263%" height="15" fill="rgb(252,105,26)" fg:x="2721623545" fg:w="16639394"/><text x="69.9754%" y="959.50"></text></g><g><title>instance int16 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt16()[QuickJitted]{jit} (185,686,445 cycles, 4.76%)</title><rect x="65.6901%" y="965" width="4.7571%" height="15" fill="rgb(220,39,43)" fg:x="2564109600" fg:w="185686445"/><text x="65.9401%" y="975.50">instan..</text></g><g><title>instance int32 [Npgsql] Npgsql.BackendMessages.RowDescriptionMessage::get_Count()[QuickJitted]{jit} (30,480,307 cycles, 0.78%)</title><rect x="70.6004%" y="965" width="0.7809%" height="15" fill="rgb(229,68,48)" fg:x="2755776473" fg:w="30480307"/><text x="70.8504%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (16,102,159 cycles, 0.41%)</title><rect x="71.3813%" y="965" width="0.4125%" height="15" fill="rgb(252,8,32)" fg:x="2786256780" fg:w="16102159"/><text x="71.6313%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.NpgsqlDataReader::get_ColumnCount()[QuickJitted]{jit} (25,574,669 cycles, 0.66%)</title><rect x="71.7938%" y="965" width="0.6552%" height="15" fill="rgb(223,20,43)" fg:x="2802358939" fg:w="25574669"/><text x="72.0438%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.BackendMessages.RowDescriptionMessage::get_Count()[QuickJitted]{jit} (24,294,713 cycles, 0.62%)</title><rect x="71.8266%" y="949" width="0.6224%" height="15" fill="rgb(229,81,49)" fg:x="2803638895" fg:w="24294713"/><text x="72.0766%" y="959.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::CheckBounds(int32)[QuickJitted]{jit} (18,846,920 cycles, 0.48%)</title><rect x="72.5483%" y="965" width="0.4828%" height="15" fill="rgb(236,28,36)" fg:x="2831808601" fg:w="18846920"/><text x="72.7983%" y="975.50"></text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader::ProcessMessage(class Npgsql.IBackendMessage)[QuickJitted]{jit} (411,691,880 cycles, 10.55%)</title><rect x="62.8100%" y="981" width="10.5472%" height="15" fill="rgb(249,185,26)" fg:x="2451689705" fg:w="411691880"/><text x="63.0600%" y="991.50">instance void [..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (12,726,064 cycles, 0.33%)</title><rect x="73.0311%" y="965" width="0.3260%" height="15" fill="rgb(249,174,33)" fg:x="2850655521" fg:w="12726064"/><text x="73.2811%" y="975.50"></text></g><g><title>instance class [System.Runtime]System.Threading.Tasks.Task`1&lt;bool&gt; [Npgsql] Npgsql.NpgsqlDataReader::TryRead()[QuickJitted]{jit} (1,802,029,194 cycles, 46.17%)</title><rect x="27.4488%" y="997" width="46.1663%" height="15" fill="rgb(233,201,37)" fg:x="1071421504" fg:w="1802029194"/><text x="27.6988%" y="1007.50">instance class [System.Runtime]System.Threading.Tasks.Task`1&lt;bool&gt; [Npgsql] ..</text></g><g><title>stub ReportStubBlock&lt;VSD_DispatchStub&gt;{jit} (10,069,113 cycles, 0.26%)</title><rect x="73.3571%" y="981" width="0.2580%" height="15" fill="rgb(221,78,26)" fg:x="2863381585" fg:w="10069113"/><text x="73.6071%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (11,451,808 cycles, 0.29%)</title><rect x="73.6151%" y="997" width="0.2934%" height="15" fill="rgb(250,127,30)" fg:x="2873450698" fg:w="11451808"/><text x="73.8651%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (12,788,819 cycles, 0.33%)</title><rect x="73.9085%" y="997" width="0.3276%" height="15" fill="rgb(230,49,44)" fg:x="2884902506" fg:w="12788819"/><text x="74.1585%" y="1007.50"></text></g><g><title>instance uint8 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadByte()[QuickJitted]{jit} (30,385,847 cycles, 0.78%)</title><rect x="74.2361%" y="997" width="0.7785%" height="15" fill="rgb(229,67,23)" fg:x="2897691325" fg:w="30385847"/><text x="74.4861%" y="1007.50"></text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader::ConsumeBufferedRow()[QuickJitted]{jit} (10,073,180 cycles, 0.26%)</title><rect x="75.0146%" y="997" width="0.2581%" height="15" fill="rgb(249,83,47)" fg:x="2928077172" fg:w="10073180"/><text x="75.2646%" y="1007.50"></text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader::ProcessMessage(class Npgsql.IBackendMessage)[QuickJitted]{jit} (23,153,735 cycles, 0.59%)</title><rect x="75.2726%" y="997" width="0.5932%" height="15" fill="rgb(215,43,3)" fg:x="2938150352" fg:w="23153735"/><text x="75.5226%" y="1007.50"></text></g><g><title>instance bool [Npgsql] Npgsql.NpgsqlDataReader::Read()[QuickJitted]{jit} (2,095,076,333 cycles, 53.67%)</title><rect x="22.4789%" y="1013" width="53.6739%" height="15" fill="rgb(238,154,13)" fg:x="877428654" fg:w="2095076333"/><text x="22.7289%" y="1023.50">instance bool [Npgsql] Npgsql.NpgsqlDataReader::Read()[QuickJitted]{jit}</text></g><g><title>instance void [Npgsql] Npgsql.NpgsqlDataReader::ThrowIfClosedOrDisposed()[QuickJitted]{jit} (11,200,900 cycles, 0.29%)</title><rect x="75.8658%" y="997" width="0.2870%" height="15" fill="rgb(219,56,2)" fg:x="2961304087" fg:w="11200900"/><text x="76.1158%" y="1007.50"></text></g><g><title>instance class [System.Runtime]System.Threading.Tasks.Task`1&lt;bool&gt; [Npgsql] Npgsql.NpgsqlDataReader::TryRead()[QuickJitted]{jit} (16,707,464 cycles, 0.43%)</title><rect x="76.1528%" y="1013" width="0.4280%" height="15" fill="rgb(233,0,4)" fg:x="2972504987" fg:w="16707464"/><text x="76.4028%" y="1023.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (19,034,279 cycles, 0.49%)</title><rect x="76.5808%" y="1013" width="0.4876%" height="15" fill="rgb(235,30,7)" fg:x="2989212451" fg:w="19034279"/><text x="76.8308%" y="1023.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::get_FieldSize()[QuickJitted]{jit} (25,593,666 cycles, 0.66%)</title><rect x="77.2584%" y="1013" width="0.6557%" height="15" fill="rgb(250,79,13)" fg:x="3015660811" fg:w="25593666"/><text x="77.5084%" y="1023.50"></text></g><g><title>[unknown]{libcoreclr.so} (54,084,290 cycles, 1.39%)</title><rect x="78.8827%" y="997" width="1.3856%" height="15" fill="rgb(211,146,34)" fg:x="3079063315" fg:w="54084290"/><text x="79.1327%" y="1007.50"></text></g><g><title>[unknown]{System.Private.CoreLib.dll} (20,173,088 cycles, 0.52%)</title><rect x="82.8729%" y="981" width="0.5168%" height="15" fill="rgb(228,22,38)" fg:x="3234816531" fg:w="20173088"/><text x="83.1229%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (52,341,750 cycles, 1.34%)</title><rect x="83.3898%" y="981" width="1.3409%" height="15" fill="rgb(235,168,5)" fg:x="3254989619" fg:w="52341750"/><text x="83.6398%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::ReadInt32()[QuickJitted]{jit} (187,918,092 cycles, 4.81%)</title><rect x="80.4004%" y="997" width="4.8143%" height="15" fill="rgb(221,155,16)" fg:x="3138304484" fg:w="187918092"/><text x="80.6504%" y="1007.50">instan..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (11,312,484 cycles, 0.29%)</title><rect x="84.9249%" y="981" width="0.2898%" height="15" fill="rgb(215,215,53)" fg:x="3314910092" fg:w="11312484"/><text x="85.1749%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (34,630,365 cycles, 0.89%)</title><rect x="85.2147%" y="997" width="0.8872%" height="15" fill="rgb(223,4,10)" fg:x="3326222576" fg:w="34630365"/><text x="85.4647%" y="1007.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::CheckBounds(int32)[QuickJitted]{jit} (12,833,383 cycles, 0.33%)</title><rect x="86.1019%" y="997" width="0.3288%" height="15" fill="rgb(234,103,6)" fg:x="3360852941" fg:w="12833383"/><text x="86.3519%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.NpgsqlDataReader::BufferSeekToColumn(int32,int32,bool)[QuickJitted]{jit} (371,953,067 cycles, 9.53%)</title><rect x="77.9141%" y="1013" width="9.5291%" height="15" fill="rgb(227,97,0)" fg:x="3041254477" fg:w="371953067"/><text x="78.1641%" y="1023.50">instance int32..</text></g><g><title>instance void [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::set_ReadPosition(int32)[QuickJitted]{jit} (39,521,220 cycles, 1.01%)</title><rect x="86.4307%" y="997" width="1.0125%" height="15" fill="rgb(234,150,53)" fg:x="3373686324" fg:w="39521220"/><text x="86.6807%" y="1007.50"></text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (14,772,914 cycles, 0.38%)</title><rect x="87.4432%" y="1013" width="0.3785%" height="15" fill="rgb(228,201,54)" fg:x="3413207544" fg:w="14772914"/><text x="87.6932%" y="1023.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::Commit()[QuickJitted]{jit} (13,742,246 cycles, 0.35%)</title><rect x="87.8876%" y="1013" width="0.3521%" height="15" fill="rgb(222,22,37)" fg:x="3430554886" fg:w="13742246"/><text x="88.1376%" y="1023.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_Initialized()[QuickJitted]{jit} (8,769,022 cycles, 0.22%)</title><rect x="88.0150%" y="997" width="0.2247%" height="15" fill="rgb(237,53,32)" fg:x="3435528110" fg:w="8769022"/><text x="88.2650%" y="1007.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::get_StreamActive()[QuickJitted]{jit} (8,813,797 cycles, 0.23%)</title><rect x="89.5783%" y="997" width="0.2258%" height="15" fill="rgb(233,25,53)" fg:x="3496549318" fg:w="8813797"/><text x="89.8283%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (8,783,169 cycles, 0.23%)</title><rect x="89.9030%" y="981" width="0.2250%" height="15" fill="rgb(210,40,34)" fg:x="3509223867" fg:w="8783169"/><text x="90.1530%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::get_FieldOffset()[QuickJitted]{jit} (31,833,493 cycles, 0.82%)</title><rect x="89.8041%" y="997" width="0.8155%" height="15" fill="rgb(241,220,44)" fg:x="3505363115" fg:w="31833493"/><text x="90.0541%" y="1007.50"></text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (19,189,572 cycles, 0.49%)</title><rect x="90.1280%" y="981" width="0.4916%" height="15" fill="rgb(235,28,35)" fg:x="3518007036" fg:w="19189572"/><text x="90.3780%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (14,058,662 cycles, 0.36%)</title><rect x="90.2595%" y="965" width="0.3602%" height="15" fill="rgb(210,56,17)" fg:x="3523137946" fg:w="14058662"/><text x="90.5095%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::get_FieldSize()[QuickJitted]{jit} (15,236,991 cycles, 0.39%)</title><rect x="90.6196%" y="997" width="0.3904%" height="15" fill="rgb(224,130,29)" fg:x="3537196608" fg:w="15236991"/><text x="90.8696%" y="1007.50"></text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (20,609,391 cycles, 0.53%)</title><rect x="91.0100%" y="997" width="0.5280%" height="15" fill="rgb(235,212,8)" fg:x="3552433599" fg:w="20609391"/><text x="91.2600%" y="1007.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::EndRead()[QuickJitted]{jit} (145,170,012 cycles, 3.72%)</title><rect x="88.2396%" y="1013" width="3.7191%" height="15" fill="rgb(223,33,50)" fg:x="3444297132" fg:w="145170012"/><text x="88.4896%" y="1023.50">inst..</text></g><g><title>instance valuetype Npgsql.Internal.SizeKind [Npgsql] Npgsql.Internal.Size::get_Kind()[QuickJitted]{jit} (16,424,154 cycles, 0.42%)</title><rect x="91.5380%" y="997" width="0.4208%" height="15" fill="rgb(219,149,13)" fg:x="3573042990" fg:w="16424154"/><text x="91.7880%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (11,277,604 cycles, 0.29%)</title><rect x="93.3609%" y="997" width="0.2889%" height="15" fill="rgb(250,156,29)" fg:x="3644196010" fg:w="11277604"/><text x="93.6109%" y="1007.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::Init(int32,valuetype Npgsql.Internal.DataFormat,bool)[QuickJitted]{jit} (74,776,073 cycles, 1.92%)</title><rect x="91.9588%" y="1013" width="1.9157%" height="15" fill="rgb(216,193,19)" fg:x="3589467144" fg:w="74776073"/><text x="92.2088%" y="1023.50">i..</text></g><g><title>instance int64 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_CumulativeReadPosition()[QuickJitted]{jit} (8,769,603 cycles, 0.22%)</title><rect x="93.6498%" y="997" width="0.2247%" height="15" fill="rgb(216,135,14)" fg:x="3655473614" fg:w="8769603"/><text x="93.8998%" y="1007.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::ShouldBuffer(int32)[QuickJitted]{jit} (10,231,606 cycles, 0.26%)</title><rect x="94.0712%" y="997" width="0.2621%" height="15" fill="rgb(241,47,5)" fg:x="3671923000" fg:w="10231606"/><text x="94.3212%" y="1007.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadBytesLeft()[QuickJitted]{jit} (18,912,450 cycles, 0.48%)</title><rect x="97.0876%" y="965" width="0.4845%" height="15" fill="rgb(233,42,35)" fg:x="3789663198" fg:w="18912450"/><text x="97.3376%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (11,407,940 cycles, 0.29%)</title><rect x="97.2798%" y="949" width="0.2923%" height="15" fill="rgb(231,13,6)" fg:x="3797167708" fg:w="11407940"/><text x="97.5298%" y="959.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::ShouldBuffer(int32)[QuickJitted]{jit} (59,445,359 cycles, 1.52%)</title><rect x="96.2753%" y="981" width="1.5229%" height="15" fill="rgb(207,181,40)" fg:x="3757955418" fg:w="59445359"/><text x="96.5253%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.NpgsqlReadBuffer::get_ReadPosition()[QuickJitted]{jit} (8,825,129 cycles, 0.23%)</title><rect x="97.5721%" y="965" width="0.2261%" height="15" fill="rgb(254,173,49)" fg:x="3808575648" fg:w="8825129"/><text x="97.8221%" y="975.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::GetBufferRequirementByteCount(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (14,009,552 cycles, 0.36%)</title><rect x="97.9961%" y="981" width="0.3589%" height="15" fill="rgb(221,1,38)" fg:x="3825123890" fg:w="14009552"/><text x="98.2461%" y="991.50"></text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.Size::GetValueOrDefault()[QuickJitted]{jit} (9,111,521 cycles, 0.23%)</title><rect x="98.3550%" y="981" width="0.2334%" height="15" fill="rgb(206,124,46)" fg:x="3839133442" fg:w="9111521"/><text x="98.6050%" y="991.50"></text></g><g><title>instance bool [Npgsql] Npgsql.Internal.PgReader::ShouldBuffer(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (178,838,472 cycles, 4.58%)</title><rect x="94.3333%" y="997" width="4.5817%" height="15" fill="rgb(249,21,11)" fg:x="3682154606" fg:w="178838472"/><text x="94.5833%" y="1007.50">insta..</text></g><g><title>instance valuetype Npgsql.Internal.SizeKind [Npgsql] Npgsql.Internal.Size::get_Kind()[QuickJitted]{jit} (12,748,115 cycles, 0.33%)</title><rect x="98.5884%" y="981" width="0.3266%" height="15" fill="rgb(222,201,40)" fg:x="3848244963" fg:w="12748115"/><text x="98.8384%" y="991.50"></text></g><g><title>instance void [Npgsql] Npgsql.Internal.PgReader::StartRead(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (222,249,226 cycles, 5.69%)</title><rect x="93.8745%" y="1013" width="5.6938%" height="15" fill="rgb(235,61,29)" fg:x="3664243217" fg:w="222249226"/><text x="94.1245%" y="1023.50">instanc..</text></g><g><title>instance int32 [Npgsql] Npgsql.Internal.PgReader::GetBufferRequirementByteCount(valuetype Npgsql.Internal.Size)[QuickJitted]{jit} (25,499,365 cycles, 0.65%)</title><rect x="98.9150%" y="997" width="0.6533%" height="15" fill="rgb(219,207,3)" fg:x="3860993078" fg:w="25499365"/><text x="99.1650%" y="1007.50"></text></g><g><title>object [runner] P::T3(class [System.Data.Common]System.Data.Common.DbConnection)[QuickJitted]{jit} (3,882,137,000 cycles, 99.46%)</title><rect x="0.2736%" y="1045" width="99.4567%" height="15" fill="rgb(222,56,46)" fg:x="10681291" fg:w="3882137000"/><text x="0.5236%" y="1055.50">object [runner] P::T3(class [System.Data.Common]System.Data.Common.DbConnection)[QuickJitted]{jit}</text></g><g><title>object [runner] P::T3(class [System.Data.Common]System.Data.Common.DbConnection)[OptimizedTier1OSR]{jit} (3,741,375,957 cycles, 95.85%)</title><rect x="3.8798%" y="1029" width="95.8505%" height="15" fill="rgb(239,76,54)" fg:x="151442334" fg:w="3741375957"/><text x="4.1298%" y="1039.50">object [runner] P::T3(class [System.Data.Common]System.Data.Common.DbConnection)[OptimizedTier1OSR]{jit}</text></g><g><title>[unknown]{runner} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1349" width="99.6275%" height="15" fill="rgb(231,124,27)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1359.50">[unknown]{runner}</text></g><g><title>__libc_start_main@@GLIBC_2.34{libc.so.6} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1333" width="99.6275%" height="15" fill="rgb(249,195,6)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1343.50">__libc_start_main@@GLIBC_2.34{libc.so.6}</text></g><g><title>call_init{inlined} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1317" width="99.6275%" height="15" fill="rgb(237,174,47)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1327.50">call_init{inlined}</text></g><g><title>__libc_start_call_main{libc.so.6} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1301" width="99.6275%" height="15" fill="rgb(206,201,31)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1311.50">__libc_start_call_main{libc.so.6}</text></g><g><title>[unknown]{runner} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1285" width="99.6275%" height="15" fill="rgb(231,57,52)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1295.50">[unknown]{runner}</text></g><g><title>[unknown]{runner} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1269" width="99.6275%" height="15" fill="rgb(248,177,22)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1279.50">[unknown]{runner}</text></g><g><title>hostfxr_main_startupinfo{libhostfxr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1253" width="99.6275%" height="15" fill="rgb(215,211,37)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1263.50">hostfxr_main_startupinfo{libhostfxr.so}</text></g><g><title>[unknown]{libhostfxr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1237" width="99.6275%" height="15" fill="rgb(241,128,51)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1247.50">[unknown]{libhostfxr.so}</text></g><g><title>[unknown]{libhostfxr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1221" width="99.6275%" height="15" fill="rgb(227,165,31)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1231.50">[unknown]{libhostfxr.so}</text></g><g><title>corehost_main{libhostpolicy.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1205" width="99.6275%" height="15" fill="rgb(228,167,24)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1215.50">corehost_main{libhostpolicy.so}</text></g><g><title>[unknown]{libhostpolicy.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1189" width="99.6275%" height="15" fill="rgb(228,143,12)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1199.50">[unknown]{libhostpolicy.so}</text></g><g><title>[unknown]{libhostpolicy.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1173" width="99.6275%" height="15" fill="rgb(249,149,8)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1183.50">[unknown]{libhostpolicy.so}</text></g><g><title>coreclr_execute_assembly{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1157" width="99.6275%" height="15" fill="rgb(243,35,44)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1167.50">coreclr_execute_assembly{libcoreclr.so}</text></g><g><title>[unknown]{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1141" width="99.6275%" height="15" fill="rgb(246,89,9)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1151.50">[unknown]{libcoreclr.so}</text></g><g><title>[unknown]{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1125" width="99.6275%" height="15" fill="rgb(233,213,13)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1135.50">[unknown]{libcoreclr.so}</text></g><g><title>[unknown]{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1109" width="99.6275%" height="15" fill="rgb(233,141,41)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1119.50">[unknown]{libcoreclr.so}</text></g><g><title>[unknown]{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1093" width="99.6275%" height="15" fill="rgb(239,167,4)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1103.50">[unknown]{libcoreclr.so}</text></g><g><title>[unknown]{libcoreclr.so} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1077" width="99.6275%" height="15" fill="rgb(209,217,16)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1087.50">[unknown]{libcoreclr.so}</text></g><g><title>int32 [runner] P::Main(string[])[Optimized]{jit} (3,888,806,266 cycles, 99.63%)</title><rect x="0.2736%" y="1061" width="99.6275%" height="15" fill="rgb(219,88,35)" fg:x="10681291" fg:w="3888806266"/><text x="0.5236%" y="1071.50">int32 [runner] P::Main(string[])[Optimized]{jit}</text></g><g><title>all (3,903,344,536 cycles, 100%)</title><rect x="0.0000%" y="1381" width="100.0000%" height="15" fill="rgb(220,193,23)" fg:x="0" fg:w="3903344536"/><text x="0.2500%" y="1391.50"></text></g><g><title>runner (3,892,663,245 cycles, 99.73%)</title><rect x="0.2736%" y="1365" width="99.7264%" height="15" fill="rgb(230,90,52)" fg:x="10681291" fg:w="3892663245"/><text x="0.5236%" y="1375.50">runner</text></g></svg></svg>

@@ -62,12 +62,12 @@ def tuned_section(stacks):
             "(server settings are never tuned). Stacks not listed have no tuned configuration.\n\n" + "\n".join(lines) + "\n\n")
 
 
-def tables(stacks, tests="T1,T2,T3,T4,T5,T6"):
-    out = subprocess.run(["python3", "orchestrator/tables.py", SUM, "--stacks", stacks, "--tests", tests],
+def tables(stacks, tests="T1,T2,T3,T4,T5,T6", servers="ps,maria"):
+    out = subprocess.run(["python3", "orchestrator/tables.py", SUM, "--stacks", stacks, "--tests", tests, "--servers", servers],
                          capture_output=True, text=True, check=True).stdout
     for metric in ("mem_work_kb", "mem_growth_kb"):
         out += subprocess.run(["python3", "orchestrator/tables.py", MEM, "--stacks", stacks, "--tests", "T3,T4,T5,T6",
-                               "--metric", metric], capture_output=True, text=True, check=True).stdout
+                               "--metric", metric, "--servers", servers], capture_output=True, text=True, check=True).stdout
     return out
 
 
@@ -230,6 +230,7 @@ Superscript numbers mark results with a note; the notes follow each table.
 
 exec(open("orchestrator/phase3_report.py").read())
 exec(open("orchestrator/tier3_report.py").read())
+exec(open("orchestrator/pg_report.py").read())
 open("reports/phase1.md", "w").write(p1)
 open("reports/phase2.md", "w").write(p2)
 open("reports/phase3.md", "w").write(p3)

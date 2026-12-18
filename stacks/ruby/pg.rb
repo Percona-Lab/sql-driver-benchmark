@@ -29,7 +29,7 @@ D = PgAd.new
 $ops = 0
 
 def t1mode = V.start_with?("tls-verify") ? "verify" : V == "tls-direct" ? "direct" : V.start_with?("tls") ? "on" : "off"
-def val0(row) = row.is_a?(Array) ? row[0] : row.first[1]
+def val0(row) = row.is_a?(Array) ? row[0] : row["v"]   # single column "v" (Hash#first would allocate a pair per row)
 def t1(_c)
   n = t1mode == "off" && env("DB_USER") == "bench_trust" ? 5000 : 2000   # SCRAM: ~2 ms per connect
   n.times { D.close(D.connect(t1mode, V == "socket")) }; $ops = n; n

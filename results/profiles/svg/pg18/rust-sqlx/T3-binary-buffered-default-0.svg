@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="1350" onload="init(evt)" viewBox="0 0 1200 1350" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="1350" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">rust-sqlx/T3-binary-buffered-default (PostgreSQL 18, default; sampled CPU cycles)</text><text id="details" fill="rgb(0,0,0)" x="10" y="1333.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="1333.00"> </text><svg id="frames" x="10" width="1180" total_samples="4055394062"><g><title>_int_free_maybe_trim{libc.so.6} (11,448,923 cycles, 0.28%)</title><rect x="8.9464%" y="613" width="0.2823%" height="15" fill="rgb(227,0,7)" fg:x="362813407" fg:w="11448923"/><text x="9.1964%" y="623.50"></text></g><g><title>core::ptr::drop_glue::&lt;alloc::sync::Arc&lt;sqlx_postgres::statement::PgStatementMetadata&gt;&gt;{inlined} (376,875,088 cycles, 9.29%)</title><rect x="0.0934%" y="693" width="9.2932%" height="15" fill="rgb(217,0,24)" fg:x="3786966" fg:w="376875088"/><text x="0.3434%" y="703.50">core::ptr::dr..</text></g><g><title>&lt;alloc::sync::Arc&lt;sqlx_postgres::statement::PgStatementMetadata&gt; as core::ops::drop::Drop&gt;::drop{inlined} (376,875,088 cycles, 9.29%)</title><rect x="0.0934%" y="677" width="9.2932%" height="15" fill="rgb(221,193,54)" fg:x="3786966" fg:w="376875088"/><text x="0.3434%" y="687.50">&lt;alloc::sync:..</text></g><g><title>&lt;alloc::sync::Arc&lt;sqlx_postgres::statement::PgStatementMetadata&gt;&gt;::inner{inlined} (17,848,647 cycles, 0.44%)</title><rect x="8.9464%" y="661" width="0.4401%" height="15" fill="rgb(248,212,6)" fg:x="362813407" fg:w="17848647"/><text x="9.1964%" y="671.50"></text></g><g><title>&lt;core::ptr::non_null::NonNull&lt;alloc::sync::ArcInner&lt;sqlx_postgres::statement::PgStatementMetadata&gt;&gt;&gt;::as_ref{inlined} (17,848,647 cycles, 0.44%)</title><rect x="8.9464%" y="645" width="0.4401%" height="15" fill="rgb(208,68,35)" fg:x="362813407" fg:w="17848647"/><text x="9.1964%" y="655.50"></text></g><g><title>_int_free_chunk{libc.so.6} (17,848,647 cycles, 0.44%)</title><rect x="8.9464%" y="629" width="0.4401%" height="15" fill="rgb(232,128,0)" fg:x="362813407" fg:w="17848647"/><text x="9.1964%" y="639.50"></text></g><g><title>&lt;alloc::vec::into_iter::IntoIter&lt;sqlx_postgres::row::PgRow&gt; as core::iter::traits::iterator::Iterator&gt;::next{inlined} (693,010,466 cycles, 17.09%)</title><rect x="0.0616%" y="741" width="17.0886%" height="15" fill="rgb(207,160,47)" fg:x="2498184" fg:w="693010466"/><text x="0.3116%" y="751.50">&lt;alloc::vec::into_iter::In..</text></g><g><title>&lt;core::ptr::non_null::NonNull&lt;sqlx_postgres::row::PgRow&gt; as core::cmp::PartialEq&gt;::eq{inlined} (693,010,466 cycles, 17.09%)</title><rect x="0.0616%" y="725" width="17.0886%" height="15" fill="rgb(228,23,34)" fg:x="2498184" fg:w="693010466"/><text x="0.3116%" y="735.50">&lt;core::ptr::non_null::NonN..</text></g><g><title>core::ptr::drop_glue::&lt;sqlx_postgres::row::PgRow&gt;{runner} (691,721,684 cycles, 17.06%)</title><rect x="0.0934%" y="709" width="17.0568%" height="15" fill="rgb(218,30,26)" fg:x="3786966" fg:w="691721684"/><text x="0.3434%" y="719.50">core::ptr::drop_glue::&lt;sql..</text></g><g><title>core::ptr::drop_glue::&lt;sqlx_postgres::message::data_row::DataRow&gt;{inlined} (314,846,596 cycles, 7.76%)</title><rect x="9.3866%" y="693" width="7.7636%" height="15" fill="rgb(220,122,19)" fg:x="380662054" fg:w="314846596"/><text x="9.6366%" y="703.50">core::ptr::..</text></g><g><title>core::ptr::drop_glue::&lt;alloc::vec::Vec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt;&gt;{inlined} (314,846,596 cycles, 7.76%)</title><rect x="9.3866%" y="677" width="7.7636%" height="15" fill="rgb(250,228,42)" fg:x="380662054" fg:w="314846596"/><text x="9.6366%" y="687.50">core::ptr::..</text></g><g><title>core::ptr::drop_glue::&lt;alloc::raw_vec::RawVec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt;&gt;{inlined} (314,846,596 cycles, 7.76%)</title><rect x="9.3866%" y="661" width="7.7636%" height="15" fill="rgb(240,193,28)" fg:x="380662054" fg:w="314846596"/><text x="9.6366%" y="671.50">core::ptr::..</text></g><g><title>&lt;alloc::raw_vec::RawVec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt; as core::ops::drop::Drop&gt;::drop{inlined} (314,846,596 cycles, 7.76%)</title><rect x="9.3866%" y="645" width="7.7636%" height="15" fill="rgb(216,20,37)" fg:x="380662054" fg:w="314846596"/><text x="9.6366%" y="655.50">&lt;alloc::raw..</text></g><g><title>bytes::bytes_mut::shared_v_drop{runner} (313,558,838 cycles, 7.73%)</title><rect x="9.4183%" y="629" width="7.7319%" height="15" fill="rgb(206,188,39)" fg:x="381949812" fg:w="313558838"/><text x="9.6683%" y="639.50">bytes::byte..</text></g><g><title>bytes::bytes_mut::release_shared{inlined} (313,558,838 cycles, 7.73%)</title><rect x="9.4183%" y="613" width="7.7319%" height="15" fill="rgb(217,207,13)" fg:x="381949812" fg:w="313558838"/><text x="9.6683%" y="623.50">bytes::byte..</text></g><g><title>&lt;core::result::Result&lt;i32, alloc::boxed::Box&lt;dyn core::error::Error + core::marker::Send + core::marker::Sync&gt;&gt;&gt;::map_err::&lt;sqlx_core::error::Error, &lt;sqlx_postgres::row::PgRow as sqlx_core::row::Row&gt;::try_get&lt;i32, usize&gt;::{closure#0}&gt;{inlined} (105,149,189 cycles, 2.59%)</title><rect x="18.9173%" y="709" width="2.5928%" height="15" fill="rgb(231,73,38)" fg:x="767171365" fg:w="105149189"/><text x="19.1673%" y="719.50">&lt;c..</text></g><g><title>&lt;i32 as sqlx_core::decode::Decode&lt;sqlx_postgres::database::Postgres&gt;&gt;::decode{runner} (105,149,189 cycles, 2.59%)</title><rect x="18.9173%" y="693" width="2.5928%" height="15" fill="rgb(225,20,46)" fg:x="767171365" fg:w="105149189"/><text x="19.1673%" y="703.50">&lt;i..</text></g><g><title>&lt;core::result::Result&lt;i64, alloc::boxed::Box&lt;dyn core::error::Error + core::marker::Send + core::marker::Sync&gt;&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (105,149,189 cycles, 2.59%)</title><rect x="18.9173%" y="677" width="2.5928%" height="15" fill="rgb(210,31,41)" fg:x="767171365" fg:w="105149189"/><text x="19.1673%" y="687.50">&lt;c..</text></g><g><title>sqlx_postgres::types::int::int_decode{runner} (98,827,665 cycles, 2.44%)</title><rect x="19.0732%" y="661" width="2.4369%" height="15" fill="rgb(221,200,47)" fg:x="773492889" fg:w="98827665"/><text x="19.3232%" y="671.50">sq..</text></g><g><title>&lt;byteorder::BigEndian as byteorder::ByteOrder&gt;::read_int{inlined} (97,539,812 cycles, 2.41%)</title><rect x="19.1049%" y="645" width="2.4052%" height="15" fill="rgb(226,26,5)" fg:x="774780742" fg:w="97539812"/><text x="19.3549%" y="655.50">&lt;b..</text></g><g><title>&lt;byteorder::BigEndian as byteorder::ByteOrder&gt;::read_uint{inlined} (97,539,812 cycles, 2.41%)</title><rect x="19.1049%" y="629" width="2.4052%" height="15" fill="rgb(249,33,26)" fg:x="774780742" fg:w="97539812"/><text x="19.3549%" y="639.50">&lt;b..</text></g><g><title>&lt;u64&gt;::from_be_bytes{inlined} (97,539,812 cycles, 2.41%)</title><rect x="19.1049%" y="613" width="2.4052%" height="15" fill="rgb(235,183,28)" fg:x="774780742" fg:w="97539812"/><text x="19.3549%" y="623.50">&lt;u..</text></g><g><title>&lt;u64&gt;::from_be{inlined} (97,539,812 cycles, 2.41%)</title><rect x="19.1049%" y="597" width="2.4052%" height="15" fill="rgb(221,5,38)" fg:x="774780742" fg:w="97539812"/><text x="19.3549%" y="607.50">&lt;u..</text></g><g><title>&lt;u64&gt;::swap_bytes{inlined} (97,539,812 cycles, 2.41%)</title><rect x="19.1049%" y="581" width="2.4052%" height="15" fill="rgb(247,18,42)" fg:x="774780742" fg:w="97539812"/><text x="19.3549%" y="591.50">&lt;u..</text></g><g><title>&lt;core::result::Result&lt;i32, sqlx_core::error::Error&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (178,005,486 cycles, 4.39%)</title><rect x="17.1502%" y="741" width="4.3894%" height="15" fill="rgb(241,131,45)" fg:x="695508650" fg:w="178005486"/><text x="17.4002%" y="751.50">&lt;core..</text></g><g><title>&lt;sqlx_postgres::row::PgRow as sqlx_core::row::Row&gt;::try_get::&lt;i32, usize&gt;{runner} (175,570,395 cycles, 4.33%)</title><rect x="17.2103%" y="725" width="4.3293%" height="15" fill="rgb(249,31,29)" fg:x="697943741" fg:w="175570395"/><text x="17.4603%" y="735.50">&lt;sqlx..</text></g><g><title>alloc_anon_folio{kernel} (14,922,492 cycles, 0.37%)</title><rect x="22.2453%" y="421" width="0.3680%" height="15" fill="rgb(225,111,53)" fg:x="902136332" fg:w="14922492"/><text x="22.4953%" y="431.50"></text></g><g><title>vma_alloc_folio_noprof{kernel} (12,454,401 cycles, 0.31%)</title><rect x="22.3062%" y="405" width="0.3071%" height="15" fill="rgb(238,160,17)" fg:x="904604423" fg:w="12454401"/><text x="22.5562%" y="415.50"></text></g><g><title>alloc_pages_mpol{kernel} (12,454,401 cycles, 0.31%)</title><rect x="22.3062%" y="389" width="0.3071%" height="15" fill="rgb(214,148,48)" fg:x="904604423" fg:w="12454401"/><text x="22.5562%" y="399.50"></text></g><g><title>__alloc_frozen_pages_noprof{kernel} (12,454,401 cycles, 0.31%)</title><rect x="22.3062%" y="373" width="0.3071%" height="15" fill="rgb(232,36,49)" fg:x="904604423" fg:w="12454401"/><text x="22.5562%" y="383.50"></text></g><g><title>get_page_from_freelist{kernel} (11,172,281 cycles, 0.28%)</title><rect x="22.3378%" y="357" width="0.2755%" height="15" fill="rgb(209,103,24)" fg:x="905886543" fg:w="11172281"/><text x="22.5878%" y="367.50"></text></g><g><title>do_anonymous_page{kernel} (33,576,995 cycles, 0.83%)</title><rect x="22.0978%" y="437" width="0.8280%" height="15" fill="rgb(229,88,8)" fg:x="896152840" fg:w="33576995"/><text x="22.3478%" y="447.50"></text></g><g><title>handle_mm_fault{kernel} (36,135,603 cycles, 0.89%)</title><rect x="22.0978%" y="485" width="0.8911%" height="15" fill="rgb(213,181,19)" fg:x="896152840" fg:w="36135603"/><text x="22.3478%" y="495.50"></text></g><g><title>__handle_mm_fault{kernel} (36,135,603 cycles, 0.89%)</title><rect x="22.0978%" y="469" width="0.8911%" height="15" fill="rgb(254,191,54)" fg:x="896152840" fg:w="36135603"/><text x="22.3478%" y="479.50"></text></g><g><title>handle_pte_fault{kernel} (36,135,603 cycles, 0.89%)</title><rect x="22.0978%" y="453" width="0.8911%" height="15" fill="rgb(241,83,37)" fg:x="896152840" fg:w="36135603"/><text x="22.3478%" y="463.50"></text></g><g><title>__memmove_avx512_unaligned_erms{libc.so.6} (66,076,109 cycles, 1.63%)</title><rect x="21.5396%" y="549" width="1.6293%" height="15" fill="rgb(233,36,39)" fg:x="873514136" fg:w="66076109"/><text x="21.7896%" y="559.50"></text></g><g><title>asm_exc_page_fault{kernel} (52,164,918 cycles, 1.29%)</title><rect x="21.8826%" y="533" width="1.2863%" height="15" fill="rgb(226,3,54)" fg:x="887425327" fg:w="52164918"/><text x="22.1326%" y="543.50"></text></g><g><title>exc_page_fault{kernel} (45,811,655 cycles, 1.13%)</title><rect x="22.0393%" y="517" width="1.1296%" height="15" fill="rgb(245,192,40)" fg:x="893778590" fg:w="45811655"/><text x="22.2893%" y="527.50"></text></g><g><title>do_user_addr_fault{kernel} (45,811,655 cycles, 1.13%)</title><rect x="22.0393%" y="501" width="1.1296%" height="15" fill="rgb(238,167,29)" fg:x="893778590" fg:w="45811655"/><text x="22.2893%" y="511.50"></text></g><g><title>&lt;alloc::vec::set_len_on_drop::SetLenOnDrop&gt;::new{inlined} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="661" width="1.6612%" height="15" fill="rgb(232,182,51)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="671.50"></text></g><g><title>&lt;alloc::raw_vec::RawVecInner&lt;_&gt;&gt;::reserve::do_reserve_and_handle::&lt;alloc::alloc::Global&gt;{runner} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="645" width="1.6612%" height="15" fill="rgb(231,60,39)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="655.50"></text></g><g><title>&lt;alloc::raw_vec::RawVecInner&gt;::grow_amortized{inlined} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="629" width="1.6612%" height="15" fill="rgb(208,69,12)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="639.50"></text></g><g><title>&lt;core::result::Result&lt;core::ptr::non_null::NonNull&lt;[u8]&gt;, alloc::collections::TryReserveError&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="613" width="1.6612%" height="15" fill="rgb(235,93,37)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="623.50"></text></g><g><title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow{runner} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="597" width="1.6612%" height="15" fill="rgb(213,116,39)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="607.50"></text></g><g><title>&lt;core::result::Result&lt;core::ptr::non_null::NonNull&lt;[u8]&gt;, core::alloc::AllocError&gt;&gt;::map_err::&lt;alloc::collections::TryReserveError, &lt;alloc::raw_vec::RawVecInner&gt;::finish_grow::{closure#0}&gt;{inlined} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="581" width="1.6612%" height="15" fill="rgb(222,207,29)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="591.50"></text></g><g><title>realloc{libc.so.6} (67,367,134 cycles, 1.66%)</title><rect x="21.5396%" y="565" width="1.6612%" height="15" fill="rgb(206,96,30)" fg:x="873514136" fg:w="67367134"/><text x="21.7896%" y="575.50"></text></g><g><title>_raw_spin_lock{kernel} (15,448,127 cycles, 0.38%)</title><rect x="24.0289%" y="469" width="0.3809%" height="15" fill="rgb(218,138,4)" fg:x="974466822" fg:w="15448127"/><text x="24.2789%" y="479.50"></text></g><g><title>__mem_cgroup_charge{kernel} (19,135,353 cycles, 0.47%)</title><rect x="24.5336%" y="453" width="0.4718%" height="15" fill="rgb(250,191,14)" fg:x="994932278" fg:w="19135353"/><text x="24.7836%" y="463.50"></text></g><g><title>get_mem_cgroup_from_mm{kernel} (8,860,904 cycles, 0.22%)</title><rect x="24.7869%" y="437" width="0.2185%" height="15" fill="rgb(239,60,40)" fg:x="1005206727" fg:w="8860904"/><text x="25.0369%" y="447.50"></text></g><g><title>__alloc_frozen_pages_noprof{kernel} (17,936,928 cycles, 0.44%)</title><rect x="25.0690%" y="421" width="0.4423%" height="15" fill="rgb(206,27,48)" fg:x="1016648471" fg:w="17936928"/><text x="25.3190%" y="431.50"></text></g><g><title>get_page_from_freelist{kernel} (16,646,414 cycles, 0.41%)</title><rect x="25.1009%" y="405" width="0.4105%" height="15" fill="rgb(225,35,8)" fg:x="1017938985" fg:w="16646414"/><text x="25.3509%" y="415.50"></text></g><g><title>alloc_anon_folio{kernel} (47,252,111 cycles, 1.17%)</title><rect x="24.4098%" y="469" width="1.1652%" height="15" fill="rgb(250,213,24)" fg:x="989914949" fg:w="47252111"/><text x="24.6598%" y="479.50"></text></g><g><title>vma_alloc_folio_noprof{kernel} (21,808,936 cycles, 0.54%)</title><rect x="25.0372%" y="453" width="0.5378%" height="15" fill="rgb(247,123,22)" fg:x="1015358124" fg:w="21808936"/><text x="25.2872%" y="463.50"></text></g><g><title>alloc_pages_mpol{kernel} (21,808,936 cycles, 0.54%)</title><rect x="25.0372%" y="437" width="0.5378%" height="15" fill="rgb(231,138,38)" fg:x="1015358124" fg:w="21808936"/><text x="25.2872%" y="447.50"></text></g><g><title>folio_add_lru_vma{kernel} (21,731,188 cycles, 0.54%)</title><rect x="25.5750%" y="469" width="0.5359%" height="15" fill="rgb(231,145,46)" fg:x="1037167060" fg:w="21731188"/><text x="25.8250%" y="479.50"></text></g><g><title>folio_add_lru{kernel} (21,731,188 cycles, 0.54%)</title><rect x="25.5750%" y="453" width="0.5359%" height="15" fill="rgb(251,118,11)" fg:x="1037167060" fg:w="21731188"/><text x="25.8250%" y="463.50"></text></g><g><title>__folio_batch_add_and_move{kernel} (12,876,951 cycles, 0.32%)</title><rect x="25.7933%" y="437" width="0.3175%" height="15" fill="rgb(217,147,25)" fg:x="1046021297" fg:w="12876951"/><text x="26.0433%" y="447.50"></text></g><g><title>folio_batch_move_lru{kernel} (12,876,951 cycles, 0.32%)</title><rect x="25.7933%" y="421" width="0.3175%" height="15" fill="rgb(247,81,37)" fg:x="1046021297" fg:w="12876951"/><text x="26.0433%" y="431.50"></text></g><g><title>lru_add{kernel} (9,007,758 cycles, 0.22%)</title><rect x="25.8887%" y="405" width="0.2221%" height="15" fill="rgb(209,12,38)" fg:x="1049890490" fg:w="9007758"/><text x="26.1387%" y="415.50"></text></g><g><title>do_anonymous_page{kernel} (108,654,841 cycles, 2.68%)</title><rect x="23.7761%" y="485" width="2.6793%" height="15" fill="rgb(227,1,9)" fg:x="964215339" fg:w="108654841"/><text x="24.0261%" y="495.50">do..</text></g><g><title>pte_offset_map_lock{kernel} (11,391,725 cycles, 0.28%)</title><rect x="26.1745%" y="469" width="0.2809%" height="15" fill="rgb(248,47,43)" fg:x="1061478455" fg:w="11391725"/><text x="26.4245%" y="479.50"></text></g><g><title>handle_mm_fault{kernel} (115,098,295 cycles, 2.84%)</title><rect x="23.6808%" y="533" width="2.8382%" height="15" fill="rgb(221,10,30)" fg:x="960350021" fg:w="115098295"/><text x="23.9308%" y="543.50">ha..</text></g><g><title>__handle_mm_fault{kernel} (113,808,447 cycles, 2.81%)</title><rect x="23.7126%" y="517" width="2.8063%" height="15" fill="rgb(210,229,1)" fg:x="961639869" fg:w="113808447"/><text x="23.9626%" y="527.50">__..</text></g><g><title>handle_pte_fault{kernel} (111,232,977 cycles, 2.74%)</title><rect x="23.7761%" y="501" width="2.7428%" height="15" fill="rgb(222,148,37)" fg:x="964215339" fg:w="111232977"/><text x="24.0261%" y="511.50">ha..</text></g><g><title>do_user_addr_fault{kernel} (143,319,099 cycles, 3.53%)</title><rect x="23.4921%" y="549" width="3.5340%" height="15" fill="rgb(234,67,33)" fg:x="952696401" fg:w="143319099"/><text x="23.7421%" y="559.50">do_..</text></g><g><title>lock_vma_under_rcu{kernel} (20,567,184 cycles, 0.51%)</title><rect x="26.5190%" y="533" width="0.5072%" height="15" fill="rgb(247,98,35)" fg:x="1075448316" fg:w="20567184"/><text x="26.7690%" y="543.50"></text></g><g><title>asm_exc_page_fault{kernel} (147,080,998 cycles, 3.63%)</title><rect x="23.4284%" y="581" width="3.6268%" height="15" fill="rgb(247,138,52)" fg:x="950114516" fg:w="147080998"/><text x="23.6784%" y="591.50">asm_..</text></g><g><title>exc_page_fault{kernel} (144,499,113 cycles, 3.56%)</title><rect x="23.4921%" y="565" width="3.5631%" height="15" fill="rgb(213,79,30)" fg:x="952696401" fg:w="144499113"/><text x="23.7421%" y="575.50">exc_..</text></g><g><title>&lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt; as core::iter::traits::collect::Extend&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend::&lt;core::option::Option&lt;sqlx_postgres::row::PgRow&gt;&gt;{inlined} (226,254,068 cycles, 5.58%)</title><rect x="21.5396%" y="709" width="5.5791%" height="15" fill="rgb(246,177,23)" fg:x="873514136" fg:w="226254068"/><text x="21.7896%" y="719.50">&lt;alloc:..</text></g><g><title>&lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt; as alloc::vec::spec_extend::SpecExtend&lt;sqlx_postgres::row::PgRow, core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;&gt;::spec_extend{inlined} (226,254,068 cycles, 5.58%)</title><rect x="21.5396%" y="693" width="5.5791%" height="15" fill="rgb(230,62,27)" fg:x="873514136" fg:w="226254068"/><text x="21.7896%" y="703.50">&lt;alloc:..</text></g><g><title>&lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend_trusted::&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;{inlined} (226,254,068 cycles, 5.58%)</title><rect x="21.5396%" y="677" width="5.5791%" height="15" fill="rgb(216,154,8)" fg:x="873514136" fg:w="226254068"/><text x="21.7896%" y="687.50">&lt;alloc:..</text></g><g><title>&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt; as core::iter::traits::iterator::Iterator&gt;::for_each::&lt;&lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend_trusted&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;::{closure#0}&gt;{inlined} (158,886,934 cycles, 3.92%)</title><rect x="23.2007%" y="661" width="3.9179%" height="15" fill="rgb(244,35,45)" fg:x="940881270" fg:w="158886934"/><text x="23.4507%" y="671.50">&lt;cor..</text></g><g><title>&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt; as core::iter::traits::iterator::Iterator&gt;::fold::&lt;(), core::iter::traits::iterator::Iterator::for_each::call&lt;sqlx_postgres::row::PgRow, &lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend_trusted&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;::{closure#0}&gt;::{closure#0}&gt;{inlined} (158,886,934 cycles, 3.92%)</title><rect x="23.2007%" y="645" width="3.9179%" height="15" fill="rgb(251,115,12)" fg:x="940881270" fg:w="158886934"/><text x="23.4507%" y="655.50">&lt;cor..</text></g><g><title>core::iter::traits::iterator::Iterator::for_each::call::&lt;sqlx_postgres::row::PgRow, &lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend_trusted&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;::{closure#0}&gt;::{closure#0}{inlined} (158,886,934 cycles, 3.92%)</title><rect x="23.2007%" y="629" width="3.9179%" height="15" fill="rgb(240,54,50)" fg:x="940881270" fg:w="158886934"/><text x="23.4507%" y="639.50">core..</text></g><g><title>&lt;alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt;::extend_trusted::&lt;core::option::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;::{closure#0}{inlined} (158,886,934 cycles, 3.92%)</title><rect x="23.2007%" y="613" width="3.9179%" height="15" fill="rgb(233,84,52)" fg:x="940881270" fg:w="158886934"/><text x="23.4507%" y="623.50">&lt;all..</text></g><g><title>core::ptr::write::&lt;sqlx_postgres::row::PgRow&gt;{inlined} (158,886,934 cycles, 3.92%)</title><rect x="23.2007%" y="597" width="3.9179%" height="15" fill="rgb(207,117,47)" fg:x="940881270" fg:w="158886934"/><text x="23.4507%" y="607.50">core..</text></g><g><title>&lt;alloc::sync::Arc&lt;sqlx_postgres::statement::PgStatementMetadata&gt; as core::clone::Clone&gt;::clone{inlined} (324,276,184 cycles, 8.00%)</title><rect x="29.4584%" y="469" width="7.9962%" height="15" fill="rgb(249,43,39)" fg:x="1194652485" fg:w="324276184"/><text x="29.7084%" y="479.50">&lt;alloc::syn..</text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::advance_unchecked{runner} (53,697,878 cycles, 1.32%)</title><rect x="37.4545%" y="469" width="1.3241%" height="15" fill="rgb(209,38,44)" fg:x="1518928669" fg:w="53697878"/><text x="37.7045%" y="479.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::split_to{runner} (40,849,692 cycles, 1.01%)</title><rect x="38.8105%" y="469" width="1.0073%" height="15" fill="rgb(236,212,23)" fg:x="1573918910" fg:w="40849692"/><text x="39.0605%" y="479.50"></text></g><g><title>&lt;core::result::Result&lt;sqlx_postgres::message::data_row::DataRow, sqlx_core::error::Error&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (10,217,537 cycles, 0.25%)</title><rect x="39.8178%" y="469" width="0.2519%" height="15" fill="rgb(242,79,21)" fg:x="1614768602" fg:w="10217537"/><text x="40.0678%" y="479.50"></text></g><g><title>&lt;std::sync::poison::mutex::Mutex&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;::lock{inlined} (115,813,858 cycles, 2.86%)</title><rect x="40.4503%" y="453" width="2.8558%" height="15" fill="rgb(211,96,35)" fg:x="1640420995" fg:w="115813858"/><text x="40.7003%" y="463.50">&lt;s..</text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::lock{inlined} (115,813,858 cycles, 2.86%)</title><rect x="40.4503%" y="437" width="2.8558%" height="15" fill="rgb(253,215,40)" fg:x="1640420995" fg:w="115813858"/><text x="40.7003%" y="447.50">&lt;s..</text></g><g><title>&lt;sqlx_core::ext::async_stream::Yielder&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;::yield::{closure#0}{runner} (168,480,223 cycles, 4.15%)</title><rect x="40.0697%" y="469" width="4.1545%" height="15" fill="rgb(211,81,21)" fg:x="1624986139" fg:w="168480223"/><text x="40.3197%" y="479.50">&lt;sqlx..</text></g><g><title>core::ptr::drop_glue::&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;{inlined} (35,942,302 cycles, 0.89%)</title><rect x="43.3379%" y="453" width="0.8863%" height="15" fill="rgb(208,190,38)" fg:x="1757524060" fg:w="35942302"/><text x="43.5879%" y="463.50"></text></g><g><title>&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt; as core::ops::drop::Drop&gt;::drop{inlined} (35,942,302 cycles, 0.89%)</title><rect x="43.3379%" y="437" width="0.8863%" height="15" fill="rgb(235,213,38)" fg:x="1757524060" fg:w="35942302"/><text x="43.5879%" y="447.50"></text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::unlock{inlined} (35,942,302 cycles, 0.89%)</title><rect x="43.3379%" y="421" width="0.8863%" height="15" fill="rgb(237,122,38)" fg:x="1757524060" fg:w="35942302"/><text x="43.5879%" y="431.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::split_to{runner} (1,016,502,182 cycles, 25.07%)</title><rect x="45.4284%" y="453" width="25.0654%" height="15" fill="rgb(244,218,35)" fg:x="1842302380" fg:w="1016502182"/><text x="45.6784%" y="463.50">&lt;bytes::bytes_mut::BytesMut&gt;::split_to{r..</text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::shallow_clone{inlined} (1,010,088,648 cycles, 24.91%)</title><rect x="45.5866%" y="437" width="24.9073%" height="15" fill="rgb(240,68,47)" fg:x="1848715914" fg:w="1010088648"/><text x="45.8366%" y="447.50">&lt;bytes::bytes_mut::BytesMut&gt;::shallow_cl..</text></g><g><title>bytes::bytes_mut::increment_shared{inlined} (993,426,838 cycles, 24.50%)</title><rect x="45.9974%" y="421" width="24.4964%" height="15" fill="rgb(210,16,53)" fg:x="1865377724" fg:w="993426838"/><text x="46.2474%" y="431.50">bytes::bytes_mut::increment_shared{inli..</text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="165" width="0.4434%" height="15" fill="rgb(235,124,12)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="175.50"></text></g><g><title>do_syscall_64{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="149" width="0.4434%" height="15" fill="rgb(224,169,11)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="159.50"></text></g><g><title>x64_sys_call{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="133" width="0.4434%" height="15" fill="rgb(250,166,2)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="143.50"></text></g><g><title>__x64_sys_recvfrom{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="117" width="0.4434%" height="15" fill="rgb(242,216,29)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="127.50"></text></g><g><title>__sys_recvfrom{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="101" width="0.4434%" height="15" fill="rgb(230,116,27)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="111.50"></text></g><g><title>sock_recvmsg{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="85" width="0.4434%" height="15" fill="rgb(228,99,48)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="95.50"></text></g><g><title>inet_recvmsg{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="69" width="0.4434%" height="15" fill="rgb(253,11,6)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="79.50"></text></g><g><title>tcp_recvmsg{kernel} (17,982,025 cycles, 0.44%)</title><rect x="70.6527%" y="53" width="0.4434%" height="15" fill="rgb(247,143,39)" fg:x="2865246254" fg:w="17982025"/><text x="70.9027%" y="63.50"></text></g><g><title>tcp_recvmsg_locked{kernel} (12,835,665 cycles, 0.32%)</title><rect x="70.7796%" y="37" width="0.3165%" height="15" fill="rgb(236,97,10)" fg:x="2870392614" fg:w="12835665"/><text x="71.0296%" y="47.50"></text></g><g><title>&lt;sqlx_core::net::socket::Read&lt;alloc::boxed::Box&lt;dyn sqlx_core::net::socket::Socket&gt;, bytes::bytes_mut::BytesMut&gt; as core::future::future::Future&gt;::poll{runner} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="405" width="0.4752%" height="15" fill="rgb(233,208,19)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="415.50"></text></g><g><title>&lt;alloc::boxed::Box&lt;dyn sqlx_core::net::socket::Socket&gt; as sqlx_core::net::socket::Socket&gt;::try_read{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="389" width="0.4752%" height="15" fill="rgb(216,164,2)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="399.50"></text></g><g><title>&lt;tokio::net::tcp::stream::TcpStream as sqlx_core::net::socket::Socket&gt;::try_read{runner} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="373" width="0.4752%" height="15" fill="rgb(220,129,5)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="383.50"></text></g><g><title>&lt;tokio::runtime::io::registration::Registration&gt;::try_io::&lt;usize, &lt;tokio::net::tcp::stream::TcpStream&gt;::try_read_buf&lt;&amp;mut dyn sqlx_core::io::read_buf::ReadBuf&gt;::{closure#0}&gt;{runner} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="357" width="0.4752%" height="15" fill="rgb(242,17,10)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="367.50"></text></g><g><title>&lt;tokio::net::tcp::stream::TcpStream&gt;::try_read_buf::&lt;&amp;mut dyn sqlx_core::io::read_buf::ReadBuf&gt;::{closure#0}{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="341" width="0.4752%" height="15" fill="rgb(242,107,0)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="351.50"></text></g><g><title>&lt;&amp;mio::net::tcp::stream::TcpStream as alloc::io::read::Read&gt;::read{runner} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="325" width="0.4752%" height="15" fill="rgb(251,28,31)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="335.50"></text></g><g><title>&lt;&amp;std::net::tcp::TcpStream as alloc::io::read::Read&gt;::read{runner} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="309" width="0.4752%" height="15" fill="rgb(233,223,10)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="319.50"></text></g><g><title>&lt;std::sys::net::connection::socket::TcpStream&gt;::read{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="293" width="0.4752%" height="15" fill="rgb(215,21,27)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="303.50"></text></g><g><title>&lt;std::sys::net::connection::socket::unix::Socket&gt;::read{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="277" width="0.4752%" height="15" fill="rgb(232,23,21)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="287.50"></text></g><g><title>&lt;std::sys::net::connection::socket::unix::Socket&gt;::recv_with_flags{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="261" width="0.4752%" height="15" fill="rgb(244,5,23)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="271.50"></text></g><g><title>std::sys::pal::unix::cvt::&lt;isize&gt;{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="245" width="0.4752%" height="15" fill="rgb(226,81,46)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="255.50"></text></g><g><title>&lt;isize as std::sys::pal::unix::IsMinusOne&gt;::is_minus_one{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="229" width="0.4752%" height="15" fill="rgb(247,70,30)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="239.50"></text></g><g><title>recv{libc.so.6} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="213" width="0.4752%" height="15" fill="rgb(212,68,19)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="223.50"></text></g><g><title>__syscall_cancel{libc.so.6} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="197" width="0.4752%" height="15" fill="rgb(240,187,13)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="207.50"></text></g><g><title>__internal_syscall_cancel{inlined} (19,272,571 cycles, 0.48%)</title><rect x="70.6527%" y="181" width="0.4752%" height="15" fill="rgb(223,113,26)" fg:x="2865246254" fg:w="19272571"/><text x="70.9027%" y="191.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::unsplit{runner} (8,868,143 cycles, 0.22%)</title><rect x="71.1280%" y="389" width="0.2187%" height="15" fill="rgb(206,192,2)" fg:x="2884518825" fg:w="8868143"/><text x="71.3780%" y="399.50"></text></g><g><title>&lt;sqlx_core::net::socket::buffered::ReadBuffer&gt;::read::&lt;alloc::boxed::Box&lt;dyn sqlx_core::net::socket::Socket&gt;&gt;::{closure#0}{inlined} (35,885,554 cycles, 0.88%)</title><rect x="70.6209%" y="421" width="0.8849%" height="15" fill="rgb(241,108,4)" fg:x="2863955854" fg:w="35885554"/><text x="70.8709%" y="431.50"></text></g><g><title>&lt;sqlx_core::net::socket::buffered::ReadBuffer&gt;::advance{runner} (15,322,583 cycles, 0.38%)</title><rect x="71.1280%" y="405" width="0.3778%" height="15" fill="rgb(247,173,49)" fg:x="2884518825" fg:w="15322583"/><text x="71.3780%" y="415.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut as core::ops::deref::Deref&gt;::deref{inlined} (8,988,258 cycles, 0.22%)</title><rect x="72.2365%" y="405" width="0.2216%" height="15" fill="rgb(224,114,35)" fg:x="2929476246" fg:w="8988258"/><text x="72.4865%" y="415.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut as core::convert::AsRef&lt;[u8]&gt;&gt;::as_ref{inlined} (8,988,258 cycles, 0.22%)</title><rect x="72.2365%" y="389" width="0.2216%" height="15" fill="rgb(245,159,27)" fg:x="2929476246" fg:w="8988258"/><text x="72.4865%" y="399.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::as_slice{inlined} (8,988,258 cycles, 0.22%)</title><rect x="72.2365%" y="373" width="0.2216%" height="15" fill="rgb(245,172,44)" fg:x="2929476246" fg:w="8988258"/><text x="72.4865%" y="383.50"></text></g><g><title>&lt;bytes::bytes_mut::BytesMut&gt;::advance_unchecked{runner} (16,492,643 cycles, 0.41%)</title><rect x="72.4582%" y="405" width="0.4067%" height="15" fill="rgb(236,23,11)" fg:x="2938464504" fg:w="16492643"/><text x="72.7082%" y="415.50"></text></g><g><title>&lt;core::result::Result&lt;sqlx_postgres::message::BackendMessageFormat, sqlx_core::error::Error&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (37,011,866 cycles, 0.91%)</title><rect x="72.8649%" y="405" width="0.9127%" height="15" fill="rgb(205,117,38)" fg:x="2954957147" fg:w="37011866"/><text x="73.1149%" y="415.50"></text></g><g><title>&lt;sqlx_postgres::connection::stream::PgStream&gt;::recv::{closure#0}{runner} (1,199,793,449 cycles, 29.59%)</title><rect x="44.2242%" y="469" width="29.5851%" height="15" fill="rgb(237,72,25)" fg:x="1793466362" fg:w="1199793449"/><text x="44.4742%" y="479.50">&lt;sqlx_postgres::connection::stream::PgStream&gt;::r..</text></g><g><title>&lt;sqlx_postgres::connection::stream::PgStream&gt;::recv_unchecked::{closure#0}{inlined} (134,455,249 cycles, 3.32%)</title><rect x="70.4939%" y="453" width="3.3155%" height="15" fill="rgb(244,70,9)" fg:x="2858804562" fg:w="134455249"/><text x="70.7439%" y="463.50">&lt;sq..</text></g><g><title>&lt;sqlx_core::net::socket::buffered::BufferedSocket&lt;alloc::boxed::Box&lt;dyn sqlx_core::net::socket::Socket&gt;&gt;&gt;::try_read::&lt;&lt;sqlx_postgres::connection::stream::PgStream&gt;::recv_unchecked::{closure#0}::{closure#0}, sqlx_postgres::message::ReceivedMessage&gt;::{closure#0}{inlined} (131,881,193 cycles, 3.25%)</title><rect x="70.5574%" y="437" width="3.2520%" height="15" fill="rgb(217,125,39)" fg:x="2861378618" fg:w="131881193"/><text x="70.8074%" y="447.50">&lt;sq..</text></g><g><title>&lt;sqlx_postgres::connection::stream::PgStream&gt;::recv_unchecked::{closure#0}::{closure#0}{inlined} (93,418,403 cycles, 2.30%)</title><rect x="71.5058%" y="421" width="2.3036%" height="15" fill="rgb(235,36,10)" fg:x="2899841408" fg:w="93418403"/><text x="71.7558%" y="431.50">&lt;..</text></g><g><title>&lt;sqlx_postgres::message::BackendMessageFormat&gt;::try_from_u8{runner} (28,365,481 cycles, 0.70%)</title><rect x="73.8093%" y="469" width="0.6995%" height="15" fill="rgb(251,123,47)" fg:x="2993259811" fg:w="28365481"/><text x="74.0593%" y="479.50"></text></g><g><title>__libc_malloc2{libc.so.6} (12,895,811 cycles, 0.32%)</title><rect x="80.8291%" y="341" width="0.3180%" height="15" fill="rgb(221,13,13)" fg:x="3277937919" fg:w="12895811"/><text x="81.0791%" y="351.50"></text></g><g><title>_int_malloc{libc.so.6} (10,322,629 cycles, 0.25%)</title><rect x="80.8925%" y="325" width="0.2545%" height="15" fill="rgb(238,131,9)" fg:x="3280511101" fg:w="10322629"/><text x="81.1425%" y="335.50"></text></g><g><title>&lt;alloc::vec::Vec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt;&gt;::with_capacity{inlined} (19,201,829 cycles, 0.47%)</title><rect x="80.7038%" y="421" width="0.4735%" height="15" fill="rgb(211,50,8)" fg:x="3272857323" fg:w="19201829"/><text x="80.9538%" y="431.50"></text></g><g><title>&lt;alloc::vec::Vec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt;&gt;::with_capacity_in{inlined} (19,201,829 cycles, 0.47%)</title><rect x="80.7038%" y="405" width="0.4735%" height="15" fill="rgb(245,182,24)" fg:x="3272857323" fg:w="19201829"/><text x="80.9538%" y="415.50"></text></g><g><title>&lt;alloc::raw_vec::RawVec&lt;core::option::Option&lt;core::ops::range::Range&lt;u32&gt;&gt;&gt;&gt;::with_capacity_in{inlined} (14,121,233 cycles, 0.35%)</title><rect x="80.8291%" y="389" width="0.3482%" height="15" fill="rgb(242,14,37)" fg:x="3277937919" fg:w="14121233"/><text x="81.0791%" y="399.50"></text></g><g><title>&lt;alloc::raw_vec::RawVecInner&gt;::with_capacity_in{inlined} (14,121,233 cycles, 0.35%)</title><rect x="80.8291%" y="373" width="0.3482%" height="15" fill="rgb(246,228,12)" fg:x="3277937919" fg:w="14121233"/><text x="81.0791%" y="383.50"></text></g><g><title>&lt;alloc::raw_vec::RawVecInner&gt;::try_allocate_in{inlined} (14,121,233 cycles, 0.35%)</title><rect x="80.8291%" y="357" width="0.3482%" height="15" fill="rgb(213,55,15)" fg:x="3277937919" fg:w="14121233"/><text x="81.0791%" y="367.50"></text></g><g><title>&lt;sqlx_postgres::message::data_row::DataRow as sqlx_postgres::message::BackendMessage&gt;::decode_body{runner} (275,586,574 cycles, 6.80%)</title><rect x="74.5088%" y="437" width="6.7956%" height="15" fill="rgb(209,9,3)" fg:x="3021625292" fg:w="275586574"/><text x="74.7588%" y="447.50">&lt;sqlx_pos..</text></g><g><title>&lt;sqlx_postgres::message::ReceivedMessage&gt;::decode::&lt;sqlx_postgres::message::data_row::DataRow&gt;{inlined} (282,027,412 cycles, 6.95%)</title><rect x="74.5088%" y="469" width="6.9544%" height="15" fill="rgb(230,59,30)" fg:x="3021625292" fg:w="282027412"/><text x="74.7588%" y="479.50">&lt;sqlx_pos..</text></g><g><title>&lt;core::result::Result&lt;sqlx_postgres::message::data_row::DataRow, sqlx_core::error::Error&gt;&gt;::map_err::&lt;sqlx_core::error::Error, &lt;sqlx_postgres::message::ReceivedMessage&gt;::decode&lt;sqlx_postgres::message::data_row::DataRow&gt;::{closure#0}&gt;{inlined} (282,027,412 cycles, 6.95%)</title><rect x="74.5088%" y="453" width="6.9544%" height="15" fill="rgb(209,121,21)" fg:x="3021625292" fg:w="282027412"/><text x="74.7588%" y="463.50">&lt;core::re..</text></g><g><title>&lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::future::future::Future&lt;Output = core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;&gt; as core::future::future::Future&gt;::poll{runner} (2,200,051,562 cycles, 54.25%)</title><rect x="27.2777%" y="533" width="54.2500%" height="15" fill="rgb(220,109,13)" fg:x="1106218492" fg:w="2200051562"/><text x="27.5277%" y="543.50">&lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::futu..</text></g><g><title>&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt;&gt;::map::&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;, &lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::future::future::Future&lt;Output = core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;&gt; as core::future::future::Future&gt;::poll::{closure#0}&gt;{inlined} (2,196,184,223 cycles, 54.15%)</title><rect x="27.3731%" y="517" width="54.1546%" height="15" fill="rgb(232,18,1)" fg:x="1110085831" fg:w="2196184223"/><text x="27.6231%" y="527.50">&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt;&gt;::map::&lt;core::..</text></g><g><title>&lt;tracing::instrument::Instrumented&lt;&lt;sqlx_postgres::connection::PgConnection&gt;::run::{closure#0}::{closure#0}::{closure#0}&gt; as core::future::future::Future&gt;::poll{runner} (2,194,966,549 cycles, 54.12%)</title><rect x="27.4031%" y="501" width="54.1246%" height="15" fill="rgb(215,41,42)" fg:x="1111303505" fg:w="2194966549"/><text x="27.6531%" y="511.50">&lt;tracing::instrument::Instrumented&lt;&lt;sqlx_postgres::connection::PgConnection&gt;::run::{closu..</text></g><g><title>&lt;sqlx_postgres::connection::PgConnection&gt;::run::{closure#0}::{closure#0}::{closure#0}{inlined} (2,193,676,048 cycles, 54.09%)</title><rect x="27.4349%" y="485" width="54.0928%" height="15" fill="rgb(224,123,36)" fg:x="1112594006" fg:w="2193676048"/><text x="27.6849%" y="495.50">&lt;sqlx_postgres::connection::PgConnection&gt;::run::{closure#0}::{closure#0}::{closure#0}{inl..</text></g><g><title>&lt;std::sync::poison::mutex::Mutex&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;::lock{inlined} (58,614,331 cycles, 1.45%)</title><rect x="81.5277%" y="517" width="1.4453%" height="15" fill="rgb(240,125,3)" fg:x="3306270054" fg:w="58614331"/><text x="81.7777%" y="527.50"></text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::lock{inlined} (58,614,331 cycles, 1.45%)</title><rect x="81.5277%" y="501" width="1.4453%" height="15" fill="rgb(205,98,50)" fg:x="3306270054" fg:w="58614331"/><text x="81.7777%" y="511.50"></text></g><g><title>&lt;sqlx_core::ext::async_stream::Yielder&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;::take{inlined} (153,284,003 cycles, 3.78%)</title><rect x="81.5277%" y="533" width="3.7798%" height="15" fill="rgb(205,185,37)" fg:x="3306270054" fg:w="153284003"/><text x="81.7777%" y="543.50">&lt;sql..</text></g><g><title>core::ptr::drop_glue::&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;{inlined} (94,669,672 cycles, 2.33%)</title><rect x="82.9731%" y="517" width="2.3344%" height="15" fill="rgb(238,207,15)" fg:x="3364884385" fg:w="94669672"/><text x="83.2231%" y="527.50">c..</text></g><g><title>&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt; as core::ops::drop::Drop&gt;::drop{inlined} (94,669,672 cycles, 2.33%)</title><rect x="82.9731%" y="501" width="2.3344%" height="15" fill="rgb(213,199,42)" fg:x="3364884385" fg:w="94669672"/><text x="83.2231%" y="511.50">&lt;..</text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::unlock{inlined} (94,669,672 cycles, 2.33%)</title><rect x="82.9731%" y="485" width="2.3344%" height="15" fill="rgb(235,201,11)" fg:x="3364884385" fg:w="94669672"/><text x="83.2231%" y="495.50">&lt;..</text></g><g><title>&lt;futures_util::stream::try_stream::try_next::TryNext&lt;core::pin::Pin&lt;&amp;mut sqlx_core::ext::async_stream::TryAsyncStream&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt; as core::future::future::Future&gt;::poll{inlined} (2,354,626,156 cycles, 58.06%)</title><rect x="27.2777%" y="581" width="58.0616%" height="15" fill="rgb(207,46,11)" fg:x="1106218492" fg:w="2354626156"/><text x="27.5277%" y="591.50">&lt;futures_util::stream::try_stream::try_next::TryNext&lt;core::pin::Pin&lt;&amp;mut sqlx_core::ext::async_s..</text></g><g><title>&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;, sqlx_core::error::Error&gt;&gt;&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (2,354,626,156 cycles, 58.06%)</title><rect x="27.2777%" y="565" width="58.0616%" height="15" fill="rgb(241,35,35)" fg:x="1106218492" fg:w="2354626156"/><text x="27.5277%" y="575.50">&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;either::Either&lt;sqlx_postgres::..</text></g><g><title>&lt;sqlx_core::ext::async_stream::TryAsyncStream&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt; as futures_core::stream::Stream&gt;::poll_next{runner} (2,354,626,156 cycles, 58.06%)</title><rect x="27.2777%" y="549" width="58.0616%" height="15" fill="rgb(243,32,47)" fg:x="1106218492" fg:w="2354626156"/><text x="27.5277%" y="559.50">&lt;sqlx_core::ext::async_stream::TryAsyncStream&lt;either::Either&lt;sqlx_postgres::query_result::PgQuer..</text></g><g><title>&lt;std::sync::poison::mutex::Mutex&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;::lock{inlined} (103,345,919 cycles, 2.55%)</title><rect x="86.0638%" y="565" width="2.5484%" height="15" fill="rgb(247,202,23)" fg:x="3490227613" fg:w="103345919"/><text x="86.3138%" y="575.50">&lt;s..</text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::lock{inlined} (103,345,919 cycles, 2.55%)</title><rect x="86.0638%" y="549" width="2.5484%" height="15" fill="rgb(219,102,11)" fg:x="3490227613" fg:w="103345919"/><text x="86.3138%" y="559.50">&lt;s..</text></g><g><title>&lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor::Executor&gt;::fetch_many::&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::{closure#1}::{closure#0}{inlined} (2,528,436,766 cycles, 62.35%)</title><rect x="27.2141%" y="597" width="62.3475%" height="15" fill="rgb(243,110,44)" fg:x="1103640176" fg:w="2528436766"/><text x="27.4641%" y="607.50">&lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor::Executor&gt;::fetch_many::&lt;sqlx_core..</text></g><g><title>&lt;sqlx_core::ext::async_stream::Yielder&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;::yield::{closure#0}{runner} (169,941,017 cycles, 4.19%)</title><rect x="85.3711%" y="581" width="4.1905%" height="15" fill="rgb(222,74,54)" fg:x="3462135925" fg:w="169941017"/><text x="85.6211%" y="591.50">&lt;sqlx..</text></g><g><title>core::ptr::drop_glue::&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;{inlined} (38,503,410 cycles, 0.95%)</title><rect x="88.6122%" y="565" width="0.9494%" height="15" fill="rgb(216,99,12)" fg:x="3593573532" fg:w="38503410"/><text x="88.8622%" y="575.50"></text></g><g><title>&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt; as core::ops::drop::Drop&gt;::drop{inlined} (38,503,410 cycles, 0.95%)</title><rect x="88.6122%" y="549" width="0.9494%" height="15" fill="rgb(226,22,26)" fg:x="3593573532" fg:w="38503410"/><text x="88.8622%" y="559.50"></text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::unlock{inlined} (38,503,410 cycles, 0.95%)</title><rect x="88.6122%" y="533" width="0.9494%" height="15" fill="rgb(217,163,10)" fg:x="3593573532" fg:w="38503410"/><text x="88.8622%" y="543.50"></text></g><g><title>&lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::future::future::Future&lt;Output = core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;&gt; as core::future::future::Future&gt;::poll{runner} (2,533,604,697 cycles, 62.47%)</title><rect x="27.1187%" y="645" width="62.4749%" height="15" fill="rgb(213,25,53)" fg:x="1099768204" fg:w="2533604697"/><text x="27.3687%" y="655.50">&lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::future::future::Fu..</text></g><g><title>&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt;&gt;::map::&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;, &lt;futures_util::future::future::fuse::Fuse&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn core::future::future::Future&lt;Output = core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;&gt; as core::future::future::Future&gt;::poll::{closure#0}&gt;{inlined} (2,533,604,697 cycles, 62.47%)</title><rect x="27.1187%" y="629" width="62.4749%" height="15" fill="rgb(252,105,26)" fg:x="1099768204" fg:w="2533604697"/><text x="27.3687%" y="639.50">&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), sqlx_core::error::Error&gt;&gt;&gt;::map::&lt;core::result::Result..</text></g><g><title>&lt;tracing::instrument::Instrumented&lt;&lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor::Executor&gt;::fetch_many&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::{closure#1}::{closure#0}&gt; as core::future::future::Future&gt;::poll{runner} (2,531,023,072 cycles, 62.41%)</title><rect x="27.1823%" y="613" width="62.4113%" height="15" fill="rgb(220,39,43)" fg:x="1102349829" fg:w="2531023072"/><text x="27.4323%" y="623.50">&lt;tracing::instrument::Instrumented&lt;&lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor..</text></g><g><title>&lt;std::sync::poison::mutex::Mutex&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;::lock{inlined} (295,315,619 cycles, 7.28%)</title><rect x="89.5936%" y="629" width="7.2820%" height="15" fill="rgb(229,68,48)" fg:x="3633372901" fg:w="295315619"/><text x="89.8436%" y="639.50">&lt;std::sync..</text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::lock{inlined} (294,002,510 cycles, 7.25%)</title><rect x="89.6260%" y="613" width="7.2497%" height="15" fill="rgb(252,8,32)" fg:x="3634686010" fg:w="294002510"/><text x="89.8760%" y="623.50">&lt;std::sys:..</text></g><g><title>&lt;sqlx_core::ext::async_stream::Yielder&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;::take{inlined} (373,163,274 cycles, 9.20%)</title><rect x="89.5936%" y="645" width="9.2017%" height="15" fill="rgb(223,20,43)" fg:x="3633372901" fg:w="373163274"/><text x="89.8436%" y="655.50">&lt;sqlx_core::e..</text></g><g><title>core::ptr::drop_glue::&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt;&gt;{inlined} (77,847,655 cycles, 1.92%)</title><rect x="96.8756%" y="629" width="1.9196%" height="15" fill="rgb(229,81,49)" fg:x="3928688520" fg:w="77847655"/><text x="97.1256%" y="639.50">c..</text></g><g><title>&lt;std::sync::poison::mutex::MutexGuard&lt;core::option::Option&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt;&gt; as core::ops::drop::Drop&gt;::drop{inlined} (77,847,655 cycles, 1.92%)</title><rect x="96.8756%" y="613" width="1.9196%" height="15" fill="rgb(236,28,36)" fg:x="3928688520" fg:w="77847655"/><text x="97.1256%" y="623.50">&lt;..</text></g><g><title>&lt;std::sys::sync::mutex::futex::Mutex&gt;::unlock{inlined} (77,847,655 cycles, 1.92%)</title><rect x="96.8756%" y="597" width="1.9196%" height="15" fill="rgb(249,185,26)" fg:x="3928688520" fg:w="77847655"/><text x="97.1256%" y="607.50">&lt;..</text></g><g><title>&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::fetch_all::&lt;&amp;mut sqlx_postgres::connection::PgConnection&gt;::{closure#0}{runner} (3,139,386,314 cycles, 77.41%)</title><rect x="21.5396%" y="741" width="77.4126%" height="15" fill="rgb(249,174,33)" fg:x="873514136" fg:w="3139386314"/><text x="21.7896%" y="751.50">&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::fetch_all::&lt;&amp;mut sqlx_postgr..</text></g><g><title>&lt;futures_util::stream::try_stream::try_collect::TryCollect&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn futures_core::stream::Stream&lt;Item = core::result::Result&lt;sqlx_postgres::row::PgRow, sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;, alloc::vec::Vec&lt;sqlx_postgres::row::PgRow&gt;&gt; as core::future::future::Future&gt;::poll{runner} (3,139,386,314 cycles, 77.41%)</title><rect x="21.5396%" y="725" width="77.4126%" height="15" fill="rgb(233,201,37)" fg:x="873514136" fg:w="3139386314"/><text x="21.7896%" y="735.50">&lt;futures_util::stream::try_stream::try_collect::TryCollect&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn futures_core::stream::Stream&lt;Item..</text></g><g><title>&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;sqlx_postgres::row::PgRow, sqlx_core::error::Error&gt;&gt;&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (2,913,132,246 cycles, 71.83%)</title><rect x="27.1187%" y="709" width="71.8335%" height="15" fill="rgb(221,78,26)" fg:x="1099768204" fg:w="2913132246"/><text x="27.3687%" y="719.50">&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;sqlx_postgres::row::PgRow, sqlx_core::error::Error&gt;&gt;&gt;..</text></g><g><title>&lt;futures_util::stream::try_stream::try_filter_map::TryFilterMap&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn futures_core::stream::Stream&lt;Item = core::result::Result&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;, sqlx_core::error::Error&gt;&gt; + core::marker::Send&gt;&gt;, &lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor::Executor&gt;::fetch&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::{closure#0}::{closure#0}, &lt;&amp;mut sqlx_postgres::connection::PgConnection as sqlx_core::executor::Executor&gt;::fetch&lt;sqlx_core::query::Query&lt;sqlx_postgres::database::Postgres, sqlx_postgres::arguments::PgArguments&gt;&gt;::{closure#0}&gt; as futures_core::stream::Stream&gt;::poll_next{runner} (2,913,132,246 cycles, 71.83%)</title><rect x="27.1187%" y="693" width="71.8335%" height="15" fill="rgb(250,127,30)" fg:x="1099768204" fg:w="2913132246"/><text x="27.3687%" y="703.50">&lt;futures_util::stream::try_stream::try_filter_map::TryFilterMap&lt;core::pin::Pin&lt;alloc::boxed::Box&lt;dyn futures_core::stre..</text></g><g><title>&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;, sqlx_core::error::Error&gt;&gt;&gt; as core::ops::try_trait::Try&gt;::branch{inlined} (2,913,132,246 cycles, 71.83%)</title><rect x="27.1187%" y="677" width="71.8335%" height="15" fill="rgb(230,49,44)" fg:x="1099768204" fg:w="2913132246"/><text x="27.3687%" y="687.50">&lt;core::task::poll::Poll&lt;core::option::Option&lt;core::result::Result&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryRe..</text></g><g><title>&lt;sqlx_core::ext::async_stream::TryAsyncStream&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres::row::PgRow&gt;&gt; as futures_core::stream::Stream&gt;::poll_next{runner} (2,913,132,246 cycles, 71.83%)</title><rect x="27.1187%" y="661" width="71.8335%" height="15" fill="rgb(229,67,23)" fg:x="1099768204" fg:w="2913132246"/><text x="27.3687%" y="671.50">&lt;sqlx_core::ext::async_stream::TryAsyncStream&lt;either::Either&lt;sqlx_postgres::query_result::PgQueryResult, sqlx_postgres:..</text></g><g><title>tlb_flush_mmu{kernel} (10,309,005 cycles, 0.25%)</title><rect x="99.1747%" y="485" width="0.2542%" height="15" fill="rgb(249,83,47)" fg:x="4021923138" fg:w="10309005"/><text x="99.4247%" y="495.50"></text></g><g><title>__tlb_batch_free_encoded_pages{kernel} (10,309,005 cycles, 0.25%)</title><rect x="99.1747%" y="469" width="0.2542%" height="15" fill="rgb(215,43,3)" fg:x="4021923138" fg:w="10309005"/><text x="99.4247%" y="479.50"></text></g><g><title>free_pages_and_swap_cache{kernel} (10,309,005 cycles, 0.25%)</title><rect x="99.1747%" y="453" width="0.2542%" height="15" fill="rgb(238,154,13)" fg:x="4021923138" fg:w="10309005"/><text x="99.4247%" y="463.50"></text></g><g><title>folios_put_refs{kernel} (9,018,859 cycles, 0.22%)</title><rect x="99.2065%" y="437" width="0.2224%" height="15" fill="rgb(219,56,2)" fg:x="4023213284" fg:w="9018859"/><text x="99.4565%" y="447.50"></text></g><g><title>all (4,055,394,062 cycles, 100%)</title><rect x="0.0000%" y="1301" width="100.0000%" height="15" fill="rgb(233,0,4)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1311.50"></text></g><g><title>runner (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1285" width="100.0000%" height="15" fill="rgb(235,30,7)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1295.50">runner</text></g><g><title>_start{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1269" width="100.0000%" height="15" fill="rgb(250,79,13)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1279.50">_start{runner}</text></g><g><title>__libc_start_main@@GLIBC_2.34{libc.so.6} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1253" width="100.0000%" height="15" fill="rgb(211,146,34)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1263.50">__libc_start_main@@GLIBC_2.34{libc.so.6}</text></g><g><title>call_init{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1237" width="100.0000%" height="15" fill="rgb(228,22,38)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1247.50">call_init{inlined}</text></g><g><title>__libc_start_call_main{libc.so.6} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1221" width="100.0000%" height="15" fill="rgb(235,168,5)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1231.50">__libc_start_call_main{libc.so.6}</text></g><g><title>main{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1205" width="100.0000%" height="15" fill="rgb(221,155,16)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1215.50">main{runner}</text></g><g><title>std::rt::lang_start_internal{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1189" width="100.0000%" height="15" fill="rgb(215,215,53)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1199.50">std::rt::lang_start_internal{runner}</text></g><g><title>std::panic::catch_unwind::&lt;std::rt::lang_start_internal::{closure#0}, isize&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1173" width="100.0000%" height="15" fill="rgb(223,4,10)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1183.50">std::panic::catch_unwind::&lt;std::rt::lang_start_internal::{closure#0}, isize&gt;{inlined}</text></g><g><title>std::panicking::catch_unwind::&lt;isize, std::rt::lang_start_internal::{closure#0}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1157" width="100.0000%" height="15" fill="rgb(234,103,6)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1167.50">std::panicking::catch_unwind::&lt;isize, std::rt::lang_start_internal::{closure#0}&gt;{inlined}</text></g><g><title>std::panicking::catch_unwind::do_call::&lt;std::rt::lang_start_internal::{closure#0}, isize&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1141" width="100.0000%" height="15" fill="rgb(227,97,0)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1151.50">std::panicking::catch_unwind::do_call::&lt;std::rt::lang_start_internal::{closure#0}, isize&gt;{inlined}</text></g><g><title>std::rt::lang_start_internal::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1125" width="100.0000%" height="15" fill="rgb(234,150,53)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1135.50">std::rt::lang_start_internal::{closure#0}{inlined}</text></g><g><title>std::rt::lang_start::&lt;()&gt;::{closure#0}{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1109" width="100.0000%" height="15" fill="rgb(228,201,54)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1119.50">std::rt::lang_start::&lt;()&gt;::{closure#0}{runner}</text></g><g><title>std::sys::backtrace::__rust_begin_short_backtrace::&lt;fn(),{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1093" width="100.0000%" height="15" fill="rgb(222,22,37)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1103.50">std::sys::backtrace::__rust_begin_short_backtrace::&lt;fn(),{runner}</text></g><g><title>runner::main{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1077" width="100.0000%" height="15" fill="rgb(237,53,32)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1087.50">runner::main{runner}</text></g><g><title>runner::run{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1061" width="100.0000%" height="15" fill="rgb(233,25,53)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1071.50">runner::run{inlined}</text></g><g><title>&lt;tokio::runtime::runtime::Runtime&gt;::block_on::&lt;runner::run::{closure#2}&gt;{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1045" width="100.0000%" height="15" fill="rgb(210,40,34)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1055.50">&lt;tokio::runtime::runtime::Runtime&gt;::block_on::&lt;runner::run::{closure#2}&gt;{runner}</text></g><g><title>&lt;tokio::runtime::runtime::Runtime&gt;::block_on_inner::&lt;runner::run::{closure#2}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1029" width="100.0000%" height="15" fill="rgb(241,220,44)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1039.50">&lt;tokio::runtime::runtime::Runtime&gt;::block_on_inner::&lt;runner::run::{closure#2}&gt;{inlined}</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on::&lt;runner::run::{closure#2}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="1013" width="100.0000%" height="15" fill="rgb(235,28,35)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1023.50">&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on::&lt;runner::run::{closure#2}&gt;{inlined}</text></g><g><title>tokio::runtime::context::runtime::enter_runtime::&lt;&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="997" width="100.0000%" height="15" fill="rgb(210,56,17)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="1007.50">tokio::runtime::context::runtime::enter_runtime::&lt;&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::re..</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="981" width="100.0000%" height="15" fill="rgb(224,130,29)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="991.50">&lt;tokio::runtime::scheduler::current_thread::CurrentThread&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}{inlined}</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="965" width="100.0000%" height="15" fill="rgb(235,212,8)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="975.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;{runner}</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="949" width="100.0000%" height="15" fill="rgb(223,33,50)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="959.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}..</text></g><g><title>tokio::runtime::context::set_scheduler::&lt;(alloc::boxed::Box&lt;tokio::runtime::scheduler::current_thread::Core&gt;, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;), &lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;&gt;::{closure#0}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="933" width="100.0000%" height="15" fill="rgb(219,149,13)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="943.50">tokio::runtime::context::set_scheduler::&lt;(alloc::boxed::Box&lt;tokio::runtime::scheduler::current_thread::Core&gt;, core::option::Option&lt;core::result::Result&lt;(), alloc::boxe..</text></g><g><title>&lt;std::thread::local::LocalKey&lt;tokio::runtime::context::Context&gt;&gt;::with::&lt;tokio::runtime::context::set_scheduler&lt;(alloc::boxed::Box&lt;tokio::runtime::scheduler::current_thread::Core&gt;, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;), &lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;&gt;::{closure#0}&gt;::{closure#0},{alloc::boxed::Box&lt;tokio::runtime::scheduler::current_thread::Core&gt;, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;)&gt;+0x91 (inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="917" width="100.0000%" height="15" fill="rgb(250,156,29)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="927.50">&lt;std::thread::local::LocalKey&lt;tokio::runtime::context::Context&gt;&gt;::with::&lt;tokio::runtime::context::set_scheduler&lt;(alloc::boxed::Box&lt;tokio::runtime::scheduler::current_t..</text></g><g><title>&lt;tokio::runtime::context::scoped::Scoped&lt;tokio::runtime::scheduler::Context&gt;&gt;::set::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;&gt;::{closure#0},{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="901" width="100.0000%" height="15" fill="rgb(216,193,19)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="911.50">&lt;tokio::runtime::context::scoped::Scoped&lt;tokio::runtime::scheduler::Context&gt;&gt;::set::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter&lt;&lt;tokio::runtime::sch..</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}, core::option::Option&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;&gt;::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="885" width="100.0000%" height="15" fill="rgb(216,135,14)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="895.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::enter::&lt;&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}..</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="869" width="100.0000%" height="15" fill="rgb(241,47,5)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="879.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}{inlined}</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::Context&gt;::enter::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}&gt;{runner} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="853" width="100.0000%" height="15" fill="rgb(233,42,35)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="863.50">&lt;tokio::runtime::scheduler::current_thread::Context&gt;::enter::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runt..</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="837" width="100.0000%" height="15" fill="rgb(231,13,6)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="847.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}{inlined}</text></g><g><title>tokio::task::coop::budget::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}::{closure#0}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="821" width="100.0000%" height="15" fill="rgb(207,181,40)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="831.50">tokio::task::coop::budget::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runtime::scheduler::current_thread::Co..</text></g><g><title>tokio::task::coop::with_budget::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}::{closure#0}&gt;{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="805" width="100.0000%" height="15" fill="rgb(254,173,49)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="815.50">tokio::task::coop::with_budget::&lt;core::task::poll::Poll&lt;core::result::Result&lt;(), alloc::boxed::Box&lt;dyn core::error::Error&gt;&gt;&gt;, &lt;tokio::runtime::scheduler::current_threa..</text></g><g><title>&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}::{closure#0}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="789" width="100.0000%" height="15" fill="rgb(221,1,38)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="799.50">&lt;tokio::runtime::scheduler::current_thread::CoreGuard&gt;::block_on::&lt;runner::run::{closure#2}&gt;::{closure#0}::{closure#0}::{closure#0}{inlined}</text></g><g><title>runner::run::{closure#2}{inlined} (4,055,394,062 cycles, 100.00%)</title><rect x="0.0000%" y="773" width="100.0000%" height="15" fill="rgb(206,124,46)" fg:x="0" fg:w="4055394062"/><text x="0.2500%" y="783.50">runner::run::{closure#2}{inlined}</text></g><g><title>runner::sqlx_drv::step::{closure#0}{runner} (4,054,102,509 cycles, 99.97%)</title><rect x="0.0318%" y="757" width="99.9682%" height="15" fill="rgb(249,21,11)" fg:x="1291553" fg:w="4054102509"/><text x="0.2818%" y="767.50">runner::sqlx_drv::step::{closure#0}{runner}</text></g><g><title>core::ptr::drop_glue::&lt;alloc::vec::into_iter::IntoIter&lt;sqlx_postgres::row::PgRow&gt;&gt;{inlined} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="741" width="1.0478%" height="15" fill="rgb(222,201,40)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="751.50"></text></g><g><title>__munmap{libc.so.6} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="725" width="1.0478%" height="15" fill="rgb(235,61,29)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="735.50"></text></g><g><title>entry_SYSCALL_64_after_hwframe{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="709" width="1.0478%" height="15" fill="rgb(219,207,3)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="719.50"></text></g><g><title>do_syscall_64{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="693" width="1.0478%" height="15" fill="rgb(222,56,46)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="703.50"></text></g><g><title>x64_sys_call{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="677" width="1.0478%" height="15" fill="rgb(239,76,54)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="687.50"></text></g><g><title>__x64_sys_munmap{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="661" width="1.0478%" height="15" fill="rgb(231,124,27)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="671.50"></text></g><g><title>__vm_munmap{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="645" width="1.0478%" height="15" fill="rgb(249,195,6)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="655.50"></text></g><g><title>do_vmi_munmap{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="629" width="1.0478%" height="15" fill="rgb(237,174,47)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="639.50"></text></g><g><title>do_vmi_align_munmap{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="613" width="1.0478%" height="15" fill="rgb(206,201,31)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="623.50"></text></g><g><title>vms_complete_munmap_vmas{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="597" width="1.0478%" height="15" fill="rgb(231,57,52)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="607.50"></text></g><g><title>unmap_region{kernel} (42,493,612 cycles, 1.05%)</title><rect x="98.9522%" y="581" width="1.0478%" height="15" fill="rgb(248,177,22)" fg:x="4012900450" fg:w="42493612"/><text x="99.2022%" y="591.50"></text></g><g><title>unmap_vmas{kernel} (34,761,620 cycles, 0.86%)</title><rect x="99.1428%" y="565" width="0.8572%" height="15" fill="rgb(215,211,37)" fg:x="4020632442" fg:w="34761620"/><text x="99.3928%" y="575.50"></text></g><g><title>unmap_single_vma{kernel} (34,761,620 cycles, 0.86%)</title><rect x="99.1428%" y="549" width="0.8572%" height="15" fill="rgb(241,128,51)" fg:x="4020632442" fg:w="34761620"/><text x="99.3928%" y="559.50"></text></g><g><title>unmap_page_range{kernel} (34,761,620 cycles, 0.86%)</title><rect x="99.1428%" y="533" width="0.8572%" height="15" fill="rgb(227,165,31)" fg:x="4020632442" fg:w="34761620"/><text x="99.3928%" y="543.50"></text></g><g><title>zap_pmd_range.isra.0{kernel} (34,761,620 cycles, 0.86%)</title><rect x="99.1428%" y="517" width="0.8572%" height="15" fill="rgb(228,167,24)" fg:x="4020632442" fg:w="34761620"/><text x="99.3928%" y="527.50"></text></g><g><title>zap_pte_range{kernel} (34,761,620 cycles, 0.86%)</title><rect x="99.1428%" y="501" width="0.8572%" height="15" fill="rgb(228,143,12)" fg:x="4020632442" fg:w="34761620"/><text x="99.3928%" y="511.50"></text></g><g><title>zap_present_ptes.constprop.0{kernel} (23,161,919 cycles, 0.57%)</title><rect x="99.4289%" y="485" width="0.5711%" height="15" fill="rgb(249,149,8)" fg:x="4032232143" fg:w="23161919"/><text x="99.6789%" y="495.50"></text></g></svg></svg>

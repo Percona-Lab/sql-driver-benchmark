@@ -5,12 +5,12 @@
 Measures the **client-side cost of database drivers** — CPU time, memory, hardware counters — across
 programming languages, and the extra cost of frameworks built on them (SQLAlchemy, Hibernate, GORM, …).
 It is not a database benchmark: the server configuration is fixed and identical for every driver, and
-only driver/framework options vary. The first round covers **MySQL (Percona Server 9.7 LTS) and
-MariaDB 12.3 LTS**; other databases will follow.
+only driver/framework options vary. Covered so far: **MySQL (Percona Server 9.7 LTS) and MariaDB 12.3 LTS**, and
+**PostgreSQL 18 and 19** (Percona Distribution for PostgreSQL), with a [MySQL vs PostgreSQL comparison](reports/mysql-vs-pg.md).
 
 **Interactive results: https://percona-lab.github.io/sql-driver-benchmark/**
 
-Full method: [SPEC.md](SPEC.md). Host-setup distortions we found and fixed: [docs/measurement-pitfalls.md](docs/measurement-pitfalls.md). Stack inventory and tuned options: [stacks.yaml](stacks.yaml).
+Full method: [SPEC.md](SPEC.md) (PostgreSQL differences: [SPEC-PG.md](SPEC-PG.md)). Host-setup distortions we found and fixed: [docs/measurement-pitfalls.md](docs/measurement-pitfalls.md). Stack inventory and tuned options: [stacks.yaml](stacks.yaml).
 
 ## What is measured
 
@@ -75,6 +75,11 @@ Tier 3: aiomysql 0.3.2 and asyncmy 0.2.18 (asyncio), mysql_async 0.37.1 (Rust), 
   shares code with, was explained or fixed: [reports/validation.md](reports/validation.md). Fixes: longer minimum warm-up
   for .NET/Ruby (tier-up after ~30 calls), Node.js and Java, efficient application-side code in the PHP runner and in the
   C/C++/Go/Rust SQL-text inserts, a Ruby mysql2 runner bug; affected cells rerun.
+- 2026-12-04 → 12-18: **PostgreSQL** — the same study on Percona Distribution for PostgreSQL 18.7 and 19.0: 19 drivers,
+  6 Tier 3 drivers and the same 22 frameworks ([SPEC-PG.md](SPEC-PG.md)). Reports: [PostgreSQL drivers](reports/pg-drivers.md) ·
+  [PostgreSQL frameworks](reports/pg-frameworks.md) · [MySQL compared with PostgreSQL](reports/mysql-vs-pg.md) ·
+  [PostgreSQL profiles](reports/pg-profiles.md) (raw folded stacks: `results/pg-profiles-folded-2026-12-18.tar.zst`);
+  validation: [reports/validation.md](reports/validation.md#postgresql).
 - `results/summary.json` (timed runs) and `results/summary-mem.json` (memory pass) aggregate `results/raw/` and `results/raw-mem/`.
 - **Profiles** (where the client CPU goes, 501 perf profiles with flame graphs): [reports/profiles.md](reports/profiles.md).
   Breakdowns in `results/profile-summary.json`, flame graphs in `results/profiles/svg/`; the raw folded stacks (1.8 GB) are in

@@ -35,15 +35,24 @@ ORDER = ["c-libmysqlclient", "c-mariadb-connc", "cpp-mysql-connector", "cpp-mari
          "py-sqlalchemy-core", "py-sqlalchemy-orm", "py-django-orm", "java-jdbctemplate", "java-jooq", "java-hibernate",
          "go-sqlx", "go-gorm", "node-knex", "node-drizzle", "node-typeorm", "node-sequelize", "node-prisma",
          "dotnet-dapper", "dotnet-efcore", "php-dbal", "php-doctrine-orm", "php-eloquent", "rb-sequel", "rb-activerecord",
-         "rust-diesel", "rust-seaorm"]
+         "rust-diesel", "rust-seaorm",
+         # PostgreSQL drivers (SPEC-PG.md); frameworks above appear under the same names
+         "c-libpq", "cpp-libpqxx", "go-pgx", "go-pgx-stdlib", "go-lib-pq", "java-pgjdbc", "rust-postgres",
+         "dotnet-npgsql", "node-pg", "node-pg-native", "node-postgres-js", "php-pgsql", "php-pdo-pgsql", "rb-pg",
+         "py-psycopg2", "py-psycopg", "py-psycopg-pure", "py-pg8000",
+         "py-asyncpg", "py-psycopg-async", "rust-tokio-postgres", "java-r2dbc-postgresql", "perl-dbd-pg", "odbc-psqlodbc"]
+SERVER_NAME = {"ps": "Percona", "maria": "MariaDB", "pg18": "PG 18", "pg19": "PG 19"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("summary")
 ap.add_argument("--tests", default="T1,T2,T3,T4,T5,T6")
 ap.add_argument("--metric", default="cpu_ns_op", help="cpu_ns_op, or mem_work_kb / mem_growth_kb / mem_baseline_kb (shown in MB)")
 ap.add_argument("--stacks", help="comma-separated stack prefixes to include")
+ap.add_argument("--servers", default="ps,maria", help="the two servers shown in each cell")
 a = ap.parse_args()
 rows = json.load(open(a.summary))
+SRV = a.servers.split(",")
+rows = [r for r in rows if r["server"] in SRV]
 if a.stacks:
     want = a.stacks.split(",")
     rows = [r for r in rows if r["stack"] in want or any(p.endswith("-") and r["stack"].startswith(p) for p in want)]
@@ -65,7 +74,7 @@ for t in a.tests.split(","):
     what = {"mem_work_kb": "memory for the work", "mem_growth_kb": "memory growth since connect",
             "mem_baseline_kb": "memory after connect"}.get(a.metric, "client CPU")
     if not vs: continue
-    print(f"\n### {t} — {what}, {unit} (Percona / MariaDB)\n")
+    print(f"\n### {t} — {what}, {unit} ({' / '.join(SERVER_NAME[x] for x in SRV)})\n")
     print("| stack | config | " + " | ".join(vs) + " |")
     print("|---|---|" + "---|" * len(vs))
     used = set()
@@ -74,7 +83,7 @@ for t in a.tests.split(","):
         for v in vs:
             c = cell.get((t, st, cfg, v), {})
             parts = []
-            for srv in ("ps", "maria"):
+            for srv in SRV:
                 r = c.get(srv)
                 if not r: parts.append("–"); continue
                 ns = notes_for(r); used.update(ns)

@@ -139,7 +139,7 @@ const PostgresJS = {
   },
   stream(sql, text, binary) {
     if (binary) throw new NA("postgres.js parses text results (no binary result format)");
-    return { forEach: fn => { const q = sql.unsafe(text); return tuned ? q.values().forEach(fn) : q.forEach(fn); } };
+    return { pgjsForEach: fn => { const q = sql.unsafe(text); return tuned ? q.values().forEach(fn) : q.forEach(fn); } };
   },
   escape: (sql, s) => "'" + s.replaceAll("'", "''") + "'",   // no escaping function: the application escapes
   multiSQL: "INSERT INTO t_bulk (id,a,b,c) VALUES " + Array.from({ length: 1000 }, (_, k) => `($${4 * k + 1},$${4 * k + 2},$${4 * k + 3},$${4 * k + 4})`).join(","),
@@ -172,7 +172,9 @@ async function t3(c) {
   const binary = V.startsWith("binary"), sql = "SELECT v FROM t_int"; let s = 0;
   if (V.includes("streamed")) {
     const st = D.stream(c, sql, binary);
-    if (st.forEach) await st.forEach(r => { s += val0(r); });
+    // postgres.js: its own forEach (rows as they arrive). Not st.forEach: Node's Readable streams have a forEach()
+    // operator too (a promise per row), so node-postgres's stream is iterated with for await.
+    if (st.pgjsForEach) await st.pgjsForEach(r => { s += val0(r); });
     else for await (const r of st) s += val0(r);
   } else { const [rows] = await D.queryMeta(c, sql, binary); for (const r of rows) s += val0(r); }
   ops = 1e6; return s;

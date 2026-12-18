@@ -7,7 +7,8 @@ from the tables.
 """
 import json, os, sys
 
-P = json.load(open(sys.argv[1] if len(sys.argv) > 1 else "results/profile-summary.json"))
+ALL = json.load(open(sys.argv[1] if len(sys.argv) > 1 else "results/profile-summary.json"))
+P = [r for r in ALL if r["server"] == "ps"]   # profiles.md: MySQL (Percona); PostgreSQL: pg-profiles.md below
 sys.path.insert(0, os.path.dirname(__file__))
 from fwtax import BASE   # framework -> driver
 
@@ -53,7 +54,7 @@ def pick(stack, test, sel):
 
 
 def svg(r):
-    return f"../results/profiles/svg/{r['server']}/{r['stack']}/{r['test']}-{r['variant']}-{r['config']}.svg"
+    return f"../results/profiles/svg/{r['server']}/{r['stack']}/{r['test']}-{r['variant']}-{r['config']}-0.svg"
 
 
 stacks = sorted({r["stack"] for r in P}, key=lambda s: (s in BASE, s))
@@ -116,18 +117,55 @@ out = ["# Where the client CPU goes — profiles", "",
        "function that has no frame of its own (bpftrace confirmed the mysql2 caller).", "",
        "**Whose code**: the innermost frame belonging to the driver, the framework or the benchmark loop (kernel time counts "
        "for the code that made the system call); runtime = everything else (language runtime, standard library).", ""]
-for test, sel, title in CELLS:
-    rows = [(s, pick(s, test, sel)) for s in stacks]
-    rows = [(s, r) for s, r in rows if r]
-    if not rows:
-        continue
-    out += [f"## {title}", "", "| stack (variant) | " + " | ".join(SHORT[w] for w in WORK) + " | driver | framework | bench | runtime | flame graph |",
-            "|---|" + "---:|" * (len(WORK) + len(OWN)) + "---|"]
-    for s, r in rows:
-        w = [r["work"].get(k, 0) for k in WORK]
-        o = [r["owner"].get(k, 0) for k in OWN]
-        cells = [f"{v:.0f}" if v >= 0.5 else "" for v in w + o]
-        out.append(f"| {s} ({r['variant']}) | " + " | ".join(cells) + f" | [svg]({svg(r)}) |")
-    out.append("")
+def table_sections(cells, stacks, work):
+    lines = []
+    for test, sel, title in cells:
+        rows = [(s, pick(s, test, sel)) for s in stacks]
+        rows = [(s, r) for s, r in rows if r]
+        if not rows:
+            continue
+        lines += [f"## {title}", "", "| stack (variant) | " + " | ".join(SHORT[w] for w in work) + " | driver | framework | bench | runtime | flame graph |",
+                  "|---|" + "---:|" * (len(work) + len(OWN)) + "---|"]
+        for s, r in rows:
+            w = [r["work"].get(k, 0) for k in work]
+            o = [r["owner"].get(k, 0) for k in OWN]
+            vals = [f"{v:.0f}" if v >= 0.5 else "" for v in w + o]
+            lines.append(f"| {s} ({r['variant']}) | " + " | ".join(vals) + f" | [svg]({svg(r)}) |")
+        lines.append("")
+    return lines
+
+
+out += table_sections(CELLS, stacks, WORK)
 open("reports/profiles.md", "w").write("\n".join(out) + "\n")
+
+# ------------------------------------------------------------------ PostgreSQL (PG 18)
+P = [r for r in ALL if r["server"] == "pg18"]
+if P:
+    from fwtax import BASE_PG
+    SHORT["auth crypto (SCRAM)"] = "scram"
+    WORK_PG = WORK[:4] + ["auth crypto (SCRAM)"] + WORK[4:]
+    CELLS_PG = [("T1", "tcp", "Plain connect (SCRAM-SHA-256 login)"), ("T1", "tls-verify", "Verified TLS connect")] + CELLS[1:]
+    PREF.update({"T6": ["multiparam", "copy", "batch"]})
+    PGS = json.load(open("results/pg-profile-stats.json"))
+    pg_stacks = sorted({r["stack"] for r in P}, key=lambda s: (s in BASE_PG, s))
+    pg = ["# Where the client CPU goes — PostgreSQL profiles", "",
+          "> **AI-generated results.** Profiles were collected, classified and summarized with an AI assistant (Claude); the "
+          "classification rules are heuristics over function and library names (`orchestrator/profile_report.py`). Spot-check "
+          "anything that matters against the flame graphs.", "",
+          "Same method as the [MySQL profiles](profiles.md): one steady-state process per cell, `perf record` of the measured "
+          "iterations only, on PostgreSQL 18 with the default configuration; libpq is resolved with Percona's `libpq5-dbgsym` "
+          "matching the measured build. The column *scram* is the client side of the SCRAM-SHA-256 login (every sample under a "
+          "PBKDF2/HMAC/SCRAM frame, including SHA-256 inlined into other code). Other columns as in the MySQL report.", "",
+          "## Findings", "",
+          f"- **libpq's SCRAM login:** {PGS['libpq_scram']}% of a libpq connect is `scram_SaltedPassword`; {PGS['libpq_hmac_init']}% is "
+          f"`pg_hmac_init`, called in each of the 4,096 PBKDF2 rounds, and {PGS['libpq_evp_fetch']}% is OpenSSL 3 looking up SHA-256 by "
+          f"name inside it (`EVP_MD_fetch`); SHA-256 itself is {PGS['libpq_sha256']}%. pgx spends {PGS['go_scram']}% of a much cheaper "
+          "connect in the same PBKDF2.",
+          f"- **Npgsql:** in a point select, {PGS['npgsql_t2_tp_worker']}% of samples are on .NET thread-pool workers and "
+          f"{PGS['npgsql_t2_socket_thread']}% on the socket engine thread; {PGS['npgsql_t2_sched_yield']}% is `sched_yield` (threads "
+          "spinning before they sleep). The synchronous API waits through the async socket engine.",
+          f"- **bytea in text format:** `PQunescapeBytea` is {PGS['libpq_unescape_bytea']}% of libpq's CPU when it reads 100 KB values.", ""]
+    pg += table_sections(CELLS_PG, pg_stacks, WORK_PG)
+    open("reports/pg-profiles.md", "w").write("\n".join(pg) + "\n")
+    print("wrote reports/pg-profiles.md", len(pg), "lines")
 print("wrote reports/profiles.md", len(out), "lines")
